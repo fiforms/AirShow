@@ -103,7 +103,7 @@ void DlnaHandler::stop() {
 
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
-        m_sessionIp.clear();
+        m_approvedIps.clear();
     }
     m_running = false;
 }
@@ -126,37 +126,24 @@ DlnaHandler::ActionKind DlnaHandler::classifyAction(const std::string& a) {
     return ActionKind::Control;
 }
 
-bool DlnaHandler::sessionActiveFor(const QString& ip) {
-    const auto now = std::chrono::steady_clock::now();
-    if (!m_sessionIp.isEmpty() && now - m_sessionLastSeen > kSessionIdleTimeout)
-        m_sessionIp.clear();
-    if (m_sessionIp.isEmpty() || m_sessionIp != ip) return false;
-    m_sessionLastSeen = now;
-    return true;
-}
-
 bool DlnaHandler::authorizeAction(ActionKind kind, const QString& peerIp, const QString& detail) {
     if (!m_securityManager) return true;
-    if (kind == ActionKind::Read) {
-        std::lock_guard<std::mutex> lock(m_sessionMutex);
-        sessionActiveFor(peerIp);  // polling keeps the approved session alive
-        return true;
-    }
+    if (kind == ActionKind::Read) return true;
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
-        if (sessionActiveFor(peerIp)) return true;  // next track, pause, seek, ...
+        if (m_approvedIps.count(peerIp)) return true;
     }
-    if (kind == ActionKind::Control) return false;  // no approved session for this device
+    if (kind == ActionKind::Control) return false;  // never approved
 
     const QString name = detail.isEmpty()
         ? QStringLiteral("DLNA Controller")
         : QStringLiteral("DLNA Controller (plays media from %1)").arg(detail);
-    // remember=false: an IP address is not a stable device identity.
+    // remember=false: an IP address is not a stable device identity, so the
+    // approval stays in memory (m_approvedIps) and never reaches the config file.
     if (!m_securityManager->checkConnection(name, QStringLiteral("DLNA"), peerIp, false))
         return false;
     std::lock_guard<std::mutex> lock(m_sessionMutex);
-    m_sessionIp = peerIp;
-    m_sessionLastSeen = std::chrono::steady_clock::now();
+    m_approvedIps.insert(peerIp);
     return true;
 }
 
@@ -203,10 +190,6 @@ int DlnaHandler::handleSoapAction(const void* event) {
                 UpnpActionRequest_set_ErrCode(
                     const_cast<UpnpActionRequest*>(req), 401);
                 return UPNP_E_SUCCESS;
-            }
-            if (action == "Stop") {  // the cast is over; the next one asks again
-                std::lock_guard<std::mutex> lock(m_sessionMutex);
-                m_sessionIp.clear();
             }
         }
     }

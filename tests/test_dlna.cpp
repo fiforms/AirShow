@@ -180,6 +180,23 @@ TEST_F(DlnaApprovalTest, ControlWithoutSessionIsRefusedSilently) {
     EXPECT_EQ(prompts, 0);
 }
 
+TEST_F(DlnaApprovalTest, ApprovalLastsForTheRunNotJustOneCast) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // e.g. Stop
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));    // next video: no new prompt
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(DlnaApprovalTest, EachApprovedIpControlsItsOwnCasts) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.9"));
+    EXPECT_EQ(prompts, 2);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.9"));
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.77"));
+}
+
 TEST_F(DlnaApprovalTest, StartPromptsOnceThenSessionAllowsControl) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     EXPECT_EQ(prompts, 1);
@@ -193,18 +210,19 @@ TEST_F(DlnaApprovalTest, ApprovalIsNeverStored) {
     EXPECT_FALSE(settings->trustedDevices().contains("192.168.1.5"));
 }
 
-TEST_F(DlnaApprovalTest, OtherIpCannotControlAnApprovedSession) {
+TEST_F(DlnaApprovalTest, UnapprovedIpCannotControl) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     EXPECT_FALSE(auth(Kind::Control, "192.168.1.9"));
     EXPECT_EQ(prompts, 1);
 }
 
-TEST_F(DlnaApprovalTest, OtherIpStartingGetsItsOwnPrompt) {
+TEST_F(DlnaApprovalTest, DeniedIpIsAskedAgainNextTime) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     answer = false;
     EXPECT_FALSE(auth(Kind::Start, "192.168.1.9"));
-    EXPECT_EQ(prompts, 2);
-    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // denied start doesn't end the session
+    EXPECT_FALSE(auth(Kind::Start, "192.168.1.9"));
+    EXPECT_EQ(prompts, 3);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // denied start doesn't affect it
 }
 
 TEST_F(DlnaApprovalTest, DeniedStartDoesNotCreateSession) {
@@ -219,7 +237,7 @@ TEST_F(DlnaApprovalTest, OldTrustEntryIsNotHonoured) {
     EXPECT_EQ(prompts, 1);
 }
 
-TEST_F(DlnaApprovalTest, StopHandlerEndsSession) {
+TEST_F(DlnaApprovalTest, StoppingTheHandlerForgetsApprovals) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     handler->start();
     handler->stop();
