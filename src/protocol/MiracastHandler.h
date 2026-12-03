@@ -62,6 +62,12 @@ public:
     std::string name() const override { return "miracast"; }
     bool        isRunning() const override { return m_running; }
     State       state() const { return m_state; }
+    // Shorten the session watchdogs (tests). silenceSec replaces the limit
+    // derived from the source's session timeout. Call before a session starts.
+    void        setWatchdogTimeouts(int negotiationMs, int silenceSec) {
+        m_negotiationTimer.setInterval(negotiationMs);
+        m_silenceOverrideSec = silenceSec;
+    }
     void        setMediaPipeline(MediaPipeline* pipeline) override;
 
     // Security integration (Phase 7 Plan 02 pattern). Call before start().
@@ -157,6 +163,9 @@ public:
     // Extract the session id from an RTSP "Session: <id>[;timeout=N]" header value.
     static QString parseSessionId(const QString& sessionHeader);
 
+    // The "timeout=N" (seconds) of a Session header value, or fallback.
+    static int parseSessionTimeout(const QString& sessionHeader, int fallback);
+
 private slots:
     void onMiceConnection();
     void onMiceData();
@@ -168,6 +177,8 @@ private:
     void parseMiceMessage(const QByteArray& data);
     void handleSourceReady(const QByteArray& data);
     void connectToSource();
+    // Seconds without any RTSP message or decoded frame before a stream is dropped.
+    int  silenceLimitSec() const;
     void sendSetup();
     void sendPlay();
     // WFD M13: ask the source for an IDR (key) frame so decoding can (re)start.
@@ -181,8 +192,9 @@ private:
                          const QString& extraHeaders = {}, const QString& body = {});
     void teardown();
     // Stops the media pipeline and clears the on-screen session (part of
-    // teardown, done early while waiting for the source to answer TEARDOWN)
-    void stopMedia();
+    // teardown, done early while waiting for the source to answer TEARDOWN).
+    // clearHud: the session had reached the HUD (another protocol may own it)
+    void stopMedia(bool clearHud);
 
     // Parse one complete RTSP message from m_rtspBuffer.
     // Returns true and fills out/body/cseq/method/statusCode if a complete message
@@ -245,6 +257,18 @@ private:
     uint64_t          m_statsFrames    = 0;        // frames at the last stats log
     int               m_idrInterval    = 1;
     int               m_nextIdrTick    = 1;
+
+    // Watchdogs: while a session is active other hosts are turned away, so a
+    // source that fails or vanishes must not keep the receiver busy forever.
+    static constexpr int kNegotiationTimeoutMs  = 30 * 1000;  // connect to PLAY accepted
+    static constexpr int kDefaultSessionTimeout = 60;         // RFC 2326 default, seconds
+    static constexpr int kMinSilenceLimitSec    = 60;
+    static constexpr int kMaxSilenceLimitSec    = 600;
+    QTimer            m_negotiationTimer;
+    int               m_sessionTimeoutSec  = kDefaultSessionTimeout;
+    int               m_silenceOverrideSec = 0;     // tests only; 0 = derive
+    int               m_silentTicks        = 0;
+    uint64_t          m_lastFrames         = 0;
 
     // Accumulation buffers (TCP is a byte stream; messages may be split or coalesced)
     QByteArray        m_rtspBuffer;

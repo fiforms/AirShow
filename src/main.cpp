@@ -294,6 +294,9 @@ int main(int argc, char* argv[]) {
         QStringLiteral("Forget a remembered device, by identifier or device name (as "
                        "--list-remembered shows), or all of them, then exit."),
         QStringLiteral("device|all")));
+    // Read by qml/main.qml; declared here so the parser accepts it
+    parser.addOption({QStringLiteral("windowed"),
+                      QStringLiteral("Run in a normal window instead of full screen.")});
     parser.process(app);
 
     std::optional<airshow::SecurityManager::ApprovalMode> approvalMode;

@@ -686,6 +686,9 @@ TEST(MiracastHandlerTest, MiracastPipelineDecodesOverIpv6) {
 // The IPv6 receive socket is dual-stack, so an IPv4 stream still arrives if
 // the source switches family (e.g. the address resolved differently).
 TEST(MiracastHandlerTest, MiracastIpv6PipelineAcceptsIpv4) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the IPv6 socket does not receive IPv4 on Windows";
+#endif
     if (!hasIpv6Loopback()) GTEST_SKIP() << "no IPv6 loopback (::1) on this machine";
     const int frames = decodeFramesFrom("127.0.0.1", 15032, /*ipv6Source=*/true);
     if (frames < 0) GTEST_SKIP() << "cannot build test sender (x264enc/avenc_aac missing?)";
@@ -934,4 +937,173 @@ TEST(MiracastHandlerTest, ApprovalIdentifier) {
     EXPECT_EQ(MiracastHandler::approvalIdentifier({}, QStringLiteral("9E:73:B1:55:C1:57"), ip),
               QStringLiteral("wifi-direct:9e:73:b1:55:c1:57"));
     EXPECT_EQ(MiracastHandler::approvalIdentifier({}, {}, ip), QStringLiteral("192.168.49.1"));
+}
+
+// ── Session watchdogs and mid-stream messages ─────────────────────────────────
+// While a session is active other hosts are rejected, so every way a session can
+// fail or go quiet must return the handler to WaitingSourceReady.
+
+namespace {
+
+// A handler with one source connected over MS-MICE, pointing at rtspPort.
+struct MiceSession {
+    MiracastHandler handler{nullptr};
+    QTcpSocket      mice;
+
+    bool start(uint16_t rtspPort) {
+        if (!handler.start()) return false;
+        mice.connectToHost(QHostAddress::LocalHost, MiracastHandler::kMicePort);
+        if (!waitUntil([&] { return mice.state() == QAbstractSocket::ConnectedState; }))
+            return false;
+        mice.write(buildSourceReady(QStringLiteral("DESKTOP-TEST"), rtspPort));
+        return true;
+    }
+
+    bool reaches(MiracastHandler::State s, int timeoutMs = 3000) {
+        return waitUntil([&] { return handler.state() == s; }, timeoutMs);
+    }
+};
+
+void replyOk(FakeSource& src, const QByteArray& request) {
+    src.send("RTSP/1.0 200 OK\r\nCSeq: " + QByteArray::number(cseqOf(request)) +
+             "\r\nSession: 1;timeout=30\r\n\r\n");
+}
+
+// Shortest negotiation that ends in Streaming: M1, M2, SETUP trigger, PLAY.
+void negotiate(FakeSource& src) {
+    src.request("OPTIONS", 1);
+    src.next();                                   // our 200 OK
+    replyOk(src, src.next());                     // our M2 OPTIONS
+    src.request("SET_PARAMETER", 2, "wfd_trigger_method: SETUP\r\n");
+    src.next();                                   // our 200 OK
+    replyOk(src, src.next());                     // our SETUP
+    replyOk(src, src.next());                     // our PLAY
+}
+
+} // namespace
+
+TEST(MiracastHandlerTest, ParseSessionTimeout) {
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1;timeout=30"), 60), 30);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1; Timeout=45"), 60), 45);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1"), 60), 60);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1;timeout=x"), 60), 60);
+}
+
+TEST(MiracastHandlerTest, UnreachableRtspPortFreesReceiver) {
+    QTcpServer closed;
+    ASSERT_TRUE(closed.listen(QHostAddress::LocalHost, 0));
+    const uint16_t deadPort = closed.serverPort();
+    closed.close();
+
+    MiceSession s;
+    ASSERT_TRUE(s.start(deadPort));
+    // The MS-MICE connection is closed once the RTSP connection fails
+    EXPECT_TRUE(waitUntil([&] {
+        return s.mice.state() == QAbstractSocket::UnconnectedState;
+    }, 5000));
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady));
+}
+
+TEST(MiracastHandlerTest, StalledNegotiationTimesOut) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    s.handler.setWatchdogTimeouts(/*negotiationMs=*/500, /*silenceSec=*/0);
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::NegotiatingM1));
+    // The source accepts the connection but never sends M1
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady));
+}
+
+TEST(MiracastHandlerTest, SilentStreamTimesOut) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    s.handler.setWatchdogTimeouts(/*negotiationMs=*/10000, /*silenceSec=*/3);
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtsp.hasPendingConnections(); }));
+    FakeSource src;
+    src.sock = rtsp.nextPendingConnection();
+    negotiate(src);
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::Streaming));
+
+    // Keepalives hold the session open past the limit
+    for (int cseq = 3; cseq < 8; ++cseq) {
+        waitUntil([] { return false; }, 1000);
+        src.request("GET_PARAMETER", cseq);
+        src.next();
+    }
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    // Then the source goes quiet without closing anything
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady, 6000));
+}
+
+TEST(MiracastHandlerTest, MidStreamMessagesKeepStreaming) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtsp.hasPendingConnections(); }));
+    FakeSource src;
+    src.sock = rtsp.nextPendingConnection();
+    negotiate(src);
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::Streaming));
+
+    src.request("GET_PARAMETER", 3, "wfd_video_formats\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 3);
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    src.request("SET_PARAMETER", 4,
+                "wfd_presentation_URL: rtsp://127.0.0.1/wfd1.0/streamid=0 none\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 4);
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    // A repeated SETUP trigger is acknowledged but does not restart the session
+    src.request("SET_PARAMETER", 5, "wfd_trigger_method: SETUP\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 5);
+    src.request("GET_PARAMETER", 6);
+    EXPECT_EQ(cseqOf(src.next()), 6) << "expected the keepalive reply, not a SETUP";
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+}
+
+// ── Program change mid-stream ─────────────────────────────────────────────────
+// A source may change the transport stream's program, e.g. add audio after video
+// has started. tsdemux then replaces its pads, and video must keep decoding.
+
+TEST(MiracastHandlerTest, MiracastPipelineSurvivesProgramChange) {
+    auto makeSender = [](bool audio) {
+        std::string launch =
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 "
+            "! x264enc tune=zerolatency key-int-max=15 ! h264parse ! mux. ";
+        if (audio) {
+            launch += "audiotestsrc is-live=true ! audio/x-raw,rate=48000,channels=2 "
+                      "! avenc_aac ! aacparse ! mux. ";
+        }
+        // Same SSRC, so the jitterbuffer treats both as one RTP stream
+        launch += "mpegtsmux name=mux ! rtpmp2tpay ssrc=1234 ! udpsink host=127.0.0.1 port=15034";
+        return gst_parse_launch(launch.c_str(), nullptr);
+    };
+    GstElement* videoOnly = makeSender(false);
+    GstElement* withAudio = makeSender(true);
+    if (!videoOnly || !withAudio) GTEST_SKIP() << "cannot build test sender";
+
+    MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initMiracastPipeline(nullptr, 15034, false));
+    ASSERT_TRUE(pipeline.playMiracast());
+
+    gst_element_set_state(videoOnly, GST_STATE_PLAYING);
+    EXPECT_TRUE(waitUntil([&] { return pipeline.miracastFramesDecoded() >= 30; }, 15000));
+    gst_element_set_state(videoOnly, GST_STATE_NULL);
+
+    const uint64_t before = pipeline.miracastFramesDecoded();
+    gst_element_set_state(withAudio, GST_STATE_PLAYING);
+    EXPECT_TRUE(waitUntil([&] { return pipeline.miracastFramesDecoded() >= before + 60; }, 15000))
+        << "video stopped after the program change: " << before << " frames before, "
+        << pipeline.miracastFramesDecoded() << " after";
+
+    gst_element_set_state(withAudio, GST_STATE_NULL);
+    gst_object_unref(videoOnly);
+    gst_object_unref(withAudio);
+    pipeline.stopMiracast();
 }
