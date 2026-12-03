@@ -8,6 +8,8 @@
 
 #include <QSettings>
 #include <QUuid>
+#include <QNetworkInterface>
+#include <QNetworkAddressEntry>
 #include <QDir>
 #include <glib.h>
 
@@ -161,11 +163,56 @@ void UpnpAdvertiser::writeScpdFiles() const {
     }
 }
 
+static bool usableForUpnp(const QNetworkInterface& iface) {
+    const auto f = iface.flags();
+    if (!f.testFlag(QNetworkInterface::IsUp) || !f.testFlag(QNetworkInterface::IsRunning) ||
+        !f.testFlag(QNetworkInterface::CanMulticast) || f.testFlag(QNetworkInterface::IsLoopBack))
+        return false;
+    if (UpnpAdvertiser::isVirtualInterfaceName(iface.name().toStdString())) return false;
+    for (const QNetworkAddressEntry& e : iface.addressEntries())
+        if (e.ip().protocol() == QAbstractSocket::IPv4Protocol) return true;
+    return false;
+}
+
+// static
+std::string UpnpAdvertiser::chooseInterface() {
+#ifdef __linux__
+    // Interface of the default route (lowest metric)
+    std::string best;
+    unsigned long bestMetric = ~0ul;
+    if (std::ifstream route("/proc/net/route"); route.is_open()) {
+        std::string line;
+        std::getline(route, line);  // header
+        while (std::getline(route, line)) {
+            std::istringstream in(line);
+            std::string ifname, dest, gw;
+            unsigned long flags = 0, refcnt, use, metric = 0;
+            if (!(in >> ifname >> dest >> gw >> std::hex >> flags >> std::dec >> refcnt >> use >> metric))
+                continue;
+            if (dest == "00000000" && (flags & 0x1) && metric < bestMetric) {
+                const QNetworkInterface iface = QNetworkInterface::interfaceFromName(
+                    QString::fromStdString(ifname));
+                if (iface.isValid() && usableForUpnp(iface)) {
+                    best = ifname;
+                    bestMetric = metric;
+                }
+            }
+        }
+    }
+    if (!best.empty()) return best;
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces())
+        if (usableForUpnp(iface)) return iface.name().toStdString();
+#endif
+    return {};
+}
+
 bool UpnpAdvertiser::start() {
-    // Initialize libupnp. nullptr = first non-loopback interface; 0 = auto port.
-    // Note: if VPN is active, this may bind to the wrong interface (Pitfall 4).
-    // For Phase 2, auto-binding is acceptable. Phase 5 can add interface selection.
-    int ret = UpnpInit2(nullptr, 0);
+    // Initialize libupnp on the LAN interface. Without an explicit one it takes the
+    // first it finds, which on a machine running Docker is docker0, so controllers
+    // are told to fetch the device description from an address they can't reach.
+    const std::string ifname = chooseInterface();
+    if (!ifname.empty()) g_message("UpnpAdvertiser: advertising on %s", ifname.c_str());
+    int ret = UpnpInit2(ifname.empty() ? nullptr : ifname.c_str(), 0);
     if (ret != UPNP_E_SUCCESS) {
         g_critical("UpnpAdvertiser: UpnpInit2 failed: %s (%d)",
                    UpnpGetErrorMessage(ret), ret);

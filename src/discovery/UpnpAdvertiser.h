@@ -33,6 +33,23 @@ public:
     // Called by start() — also callable independently for testing.
     void writeScpdFiles() const;
 
+    // True for interfaces that never reach a LAN: containers, VMs, VPN tunnels.
+    // libupnp advertises on the first interface it finds, which on a machine
+    // with Docker is docker0 (172.17.0.1), unreachable for every controller.
+    static bool isVirtualInterfaceName(const std::string& name) {
+        for (const char* prefix : {"docker", "veth", "br-", "virbr", "vmnet", "vboxnet",
+                                   "lxc", "lxd", "podman", "cni", "flannel", "tun", "tap",
+                                   "wg", "vpn", "ppp", "tailscale", "zt"}) {
+            if (name.rfind(prefix, 0) == 0) return true;
+        }
+        return false;
+    }
+
+    // Name of the interface to advertise on ("" = let libupnp choose): the one
+    // carrying the default route, else the first up, multicast-capable,
+    // non-virtual interface with an IPv4 address. Linux only; elsewhere "".
+    static std::string chooseInterface();
+
 private:
     // SOAP action callback — routes UPNP_CONTROL_ACTION_REQUEST to DlnaHandler.
     static int upnpCallback(Upnp_EventType_e eventType,

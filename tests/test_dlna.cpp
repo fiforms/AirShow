@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "protocol/DlnaHandler.h"
+#include "discovery/UpnpAdvertiser.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
 #include <gst/gst.h>
@@ -221,4 +222,15 @@ TEST_F(DlnaApprovalTest, StopHandlerEndsSession) {
     handler->start();
     handler->stop();
     EXPECT_FALSE(auth(Kind::Control, "192.168.1.5"));
+}
+
+// ── DLNA interface selection ──────────────────────────────────────────────────
+
+TEST(UpnpAdvertiserTest, VirtualInterfacesAreSkipped) {
+    using A = airshow::UpnpAdvertiser;
+    for (const char* n : {"docker0", "veth1a2b3c", "br-0123456789ab", "virbr0", "tun0", "wg0",
+                          "tailscale0", "vboxnet0", "podman0"})
+        EXPECT_TRUE(A::isVirtualInterfaceName(n)) << n;
+    for (const char* n : {"wlp2s0", "wlan0", "eth0", "enp3s0", "eno1", "end0"})
+        EXPECT_FALSE(A::isVirtualInterfaceName(n)) << n;
 }
