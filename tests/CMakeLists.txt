@@ -149,6 +149,7 @@ gtest_discover_tests(test_airplay
 add_executable(test_dlna
   test_dlna.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/DlnaHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/discovery/UpnpAdvertiser.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp

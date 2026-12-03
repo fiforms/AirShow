@@ -5,13 +5,19 @@
 // libupnp headers (upnp.h includes Callback.h transitively)
 #include <upnp.h>
 #include <upnptools.h>
+#include <UpnpSubscriptionRequest.h>
+#include <UpnpString.h>
 
 #include <QSettings>
 #include <QUuid>
+#include <QNetworkInterface>
+#include <QNetworkAddressEntry>
 #include <QDir>
 #include <glib.h>
 
 #include <fstream>
+#include <map>
+#include <vector>
 #include <sstream>
 #include <cstdio>
 
@@ -138,19 +144,127 @@ static const char* kCmScpdContent =
     "  </serviceStateTable>\n"
     "</scpd>\n";
 
+
+// Arguments per action: {name, direction ("in"/"out"), related state variable}.
+// Names and order follow the UPnP AVTransport:1, RenderingControl:1 and
+// ConnectionManager:1 specifications, and the replies DlnaHandler builds.
+namespace {
+struct ScpdArg { const char* name; const char* dir; const char* related; };
+using ScpdArgs = std::vector<ScpdArg>;
+
+const std::map<std::string, ScpdArgs>& scpdActionArgs() {
+    static const ScpdArg inst{"InstanceID", "in", "A_ARG_TYPE_InstanceID"};
+    static const std::map<std::string, ScpdArgs> m = {
+        // AVTransport
+        {"SetAVTransportURI", {inst, {"CurrentURI", "in", "AVTransportURI"},
+                               {"CurrentURIMetaData", "in", "AVTransportURIMetaData"}}},
+        {"Play",  {inst, {"Speed", "in", "TransportPlaySpeed"}}},
+        {"Stop",  {inst}},
+        {"Pause", {inst}},
+        {"Seek",  {inst, {"Unit", "in", "A_ARG_TYPE_SeekMode"},
+                   {"Target", "in", "A_ARG_TYPE_SeekTarget"}}},
+        {"GetTransportInfo", {inst, {"CurrentTransportState", "out", "TransportState"},
+                              {"CurrentTransportStatus", "out", "TransportStatus"},
+                              {"CurrentSpeed", "out", "TransportPlaySpeed"}}},
+        {"GetPositionInfo", {inst, {"Track", "out", "CurrentTrack"},
+                             {"TrackDuration", "out", "CurrentTrackDuration"},
+                             {"TrackMetaData", "out", "CurrentTrackMetaData"},
+                             {"TrackURI", "out", "CurrentTrackURI"},
+                             {"RelTime", "out", "RelativeTimePosition"},
+                             {"AbsTime", "out", "AbsoluteTimePosition"},
+                             {"RelCount", "out", "RelativeCounterPosition"},
+                             {"AbsCount", "out", "AbsoluteCounterPosition"}}},
+        {"GetMediaInfo", {inst, {"NrTracks", "out", "NumberOfTracks"},
+                          {"MediaDuration", "out", "CurrentMediaDuration"},
+                          {"CurrentURI", "out", "AVTransportURI"},
+                          {"CurrentURIMetaData", "out", "AVTransportURIMetaData"},
+                          {"NextURI", "out", "NextAVTransportURI"},
+                          {"NextURIMetaData", "out", "NextAVTransportURIMetaData"},
+                          {"PlayMedium", "out", "PlaybackStorageMedium"},
+                          {"RecordMedium", "out", "RecordStorageMedium"},
+                          {"WriteStatus", "out", "RecordMediumWriteStatus"}}},
+        {"GetDeviceCapabilities", {inst, {"PlayMedia", "out", "PossiblePlaybackStorageMedia"},
+                                   {"RecMedia", "out", "PossibleRecordStorageMedia"},
+                                   {"RecQualityModes", "out", "PossibleRecordQualityModes"}}},
+        {"GetTransportSettings", {inst, {"PlayMode", "out", "CurrentPlayMode"},
+                                  {"RecQualityMode", "out", "CurrentRecordQualityMode"}}},
+        {"GetCurrentTransportActions", {inst, {"Actions", "out", "CurrentTransportActions"}}},
+        // RenderingControl
+        {"SetVolume", {inst, {"Channel", "in", "A_ARG_TYPE_Channel"},
+                       {"DesiredVolume", "in", "Volume"}}},
+        {"GetVolume", {inst, {"Channel", "in", "A_ARG_TYPE_Channel"},
+                       {"CurrentVolume", "out", "Volume"}}},
+        {"SetMute",   {inst, {"Channel", "in", "A_ARG_TYPE_Channel"},
+                       {"DesiredMute", "in", "Mute"}}},
+        {"GetMute",   {inst, {"Channel", "in", "A_ARG_TYPE_Channel"},
+                       {"CurrentMute", "out", "Mute"}}},
+        {"ListPresets", {inst, {"CurrentPresetNameList", "out", "PresetNameList"}}},
+        {"SelectPreset", {inst, {"PresetName", "in", "A_ARG_TYPE_PresetName"}}},
+        // ConnectionManager
+        {"GetProtocolInfo", {{"Source", "out", "SourceProtocolInfo"},
+                             {"Sink", "out", "SinkProtocolInfo"}}},
+        {"GetCurrentConnectionIDs", {{"ConnectionIDs", "out", "CurrentConnectionIDs"}}},
+        {"GetCurrentConnectionInfo", {{"ConnectionID", "in", "A_ARG_TYPE_ConnectionID"},
+                                      {"RcsID", "out", "A_ARG_TYPE_RcsID"},
+                                      {"AVTransportID", "out", "A_ARG_TYPE_AVTransportID"},
+                                      {"ProtocolInfo", "out", "A_ARG_TYPE_ProtocolInfo"},
+                                      {"PeerConnectionManager", "out", "A_ARG_TYPE_ConnectionManager"},
+                                      {"PeerConnectionID", "out", "A_ARG_TYPE_ConnectionID"},
+                                      {"Direction", "out", "A_ARG_TYPE_Direction"},
+                                      {"Status", "out", "A_ARG_TYPE_ConnectionStatus"}}},
+    };
+    return m;
+}
+
+std::string replaceAll(std::string s, const std::string& from, const std::string& to) {
+    for (size_t pos = 0; (pos = s.find(from, pos)) != std::string::npos; pos += to.size())
+        s.replace(pos, from.size(), to);
+    return s;
+}
+} // namespace
+
+// static
+std::string UpnpAdvertiser::scpdXml(Scpd which) {
+    const char* base = which == Scpd::AvTransport      ? kAvtScpdContent
+                     : which == Scpd::RenderingControl ? kRcScpdContent
+                                                       : kCmScpdContent;
+    std::string xml = base;
+    for (const auto& [action, args] : scpdActionArgs()) {
+        const std::string bare = "<action><name>" + action + "</name></action>";
+        std::string full = "<action><name>" + action + "</name><argumentList>";
+        for (const ScpdArg& a : args) {
+            full += std::string("<argument><name>") + a.name + "</name><direction>" + a.dir +
+                    "</direction><relatedStateVariable>" + a.related +
+                    "</relatedStateVariable></argument>";
+        }
+        full += "</argumentList></action>";
+        xml = replaceAll(std::move(xml), bare, full);
+    }
+    // Sliders and pickers need the range / values the receiver accepts
+    xml = replaceAll(std::move(xml),
+        "<name>Volume</name><dataType>ui2</dataType></stateVariable>",
+        "<name>Volume</name><dataType>ui2</dataType><allowedValueRange><minimum>0</minimum>"
+        "<maximum>100</maximum><step>1</step></allowedValueRange></stateVariable>");
+    xml = replaceAll(std::move(xml),
+        "<name>A_ARG_TYPE_Channel</name><dataType>string</dataType></stateVariable>",
+        "<name>A_ARG_TYPE_Channel</name><dataType>string</dataType><allowedValueList>"
+        "<allowedValue>Master</allowedValue></allowedValueList></stateVariable>");
+    return xml;
+}
+
 void UpnpAdvertiser::writeScpdFiles() const {
     // Write inline SCPD content to the web root so libupnp's HTTP server serves them.
     // The URLs in MediaRenderer.xml match: /avt-scpd.xml, /rc-scpd.xml, /cm-scpd.xml
     const std::string tmpDir = webRootDir();
     QDir().mkpath(QString::fromStdString(tmpDir));
 
-    struct ScpdFile { const char* name; const char* content; };
-    ScpdFile files[] = {
-        {"avt-scpd.xml", kAvtScpdContent},
-        {"rc-scpd.xml",  kRcScpdContent},
-        {"cm-scpd.xml",  kCmScpdContent},
+    struct ScpdFile { const char* name; std::string content; };
+    const ScpdFile files[] = {
+        {"avt-scpd.xml", scpdXml(Scpd::AvTransport)},
+        {"rc-scpd.xml",  scpdXml(Scpd::RenderingControl)},
+        {"cm-scpd.xml",  scpdXml(Scpd::ConnectionManager)},
     };
-    for (auto& f : files) {
+    for (const auto& f : files) {
         std::string path = tmpDir + "/" + f.name;
         std::ofstream out(path);
         if (out.is_open()) {
@@ -161,11 +275,56 @@ void UpnpAdvertiser::writeScpdFiles() const {
     }
 }
 
+static bool usableForUpnp(const QNetworkInterface& iface) {
+    const auto f = iface.flags();
+    if (!f.testFlag(QNetworkInterface::IsUp) || !f.testFlag(QNetworkInterface::IsRunning) ||
+        !f.testFlag(QNetworkInterface::CanMulticast) || f.testFlag(QNetworkInterface::IsLoopBack))
+        return false;
+    if (UpnpAdvertiser::isVirtualInterfaceName(iface.name().toStdString())) return false;
+    for (const QNetworkAddressEntry& e : iface.addressEntries())
+        if (e.ip().protocol() == QAbstractSocket::IPv4Protocol) return true;
+    return false;
+}
+
+// static
+std::string UpnpAdvertiser::chooseInterface() {
+#ifdef __linux__
+    // Interface of the default route (lowest metric)
+    std::string best;
+    unsigned long bestMetric = ~0ul;
+    if (std::ifstream route("/proc/net/route"); route.is_open()) {
+        std::string line;
+        std::getline(route, line);  // header
+        while (std::getline(route, line)) {
+            std::istringstream in(line);
+            std::string ifname, dest, gw;
+            unsigned long flags = 0, refcnt, use, metric = 0;
+            if (!(in >> ifname >> dest >> gw >> std::hex >> flags >> std::dec >> refcnt >> use >> metric))
+                continue;
+            if (dest == "00000000" && (flags & 0x1) && metric < bestMetric) {
+                const QNetworkInterface iface = QNetworkInterface::interfaceFromName(
+                    QString::fromStdString(ifname));
+                if (iface.isValid() && usableForUpnp(iface)) {
+                    best = ifname;
+                    bestMetric = metric;
+                }
+            }
+        }
+    }
+    if (!best.empty()) return best;
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces())
+        if (usableForUpnp(iface)) return iface.name().toStdString();
+#endif
+    return {};
+}
+
 bool UpnpAdvertiser::start() {
-    // Initialize libupnp. nullptr = first non-loopback interface; 0 = auto port.
-    // Note: if VPN is active, this may bind to the wrong interface (Pitfall 4).
-    // For Phase 2, auto-binding is acceptable. Phase 5 can add interface selection.
-    int ret = UpnpInit2(nullptr, 0);
+    // Initialize libupnp on the LAN interface. Without an explicit one it takes the
+    // first it finds, which on a machine running Docker is docker0, so controllers
+    // are told to fetch the device description from an address they can't reach.
+    const std::string ifname = chooseInterface();
+    if (!ifname.empty()) g_message("UpnpAdvertiser: advertising on %s", ifname.c_str());
+    int ret = UpnpInit2(ifname.empty() ? nullptr : ifname.c_str(), 0);
     if (ret != UPNP_E_SUCCESS) {
         g_critical("UpnpAdvertiser: UpnpInit2 failed: %s (%d)",
                    UpnpGetErrorMessage(ret), ret);
@@ -277,6 +436,15 @@ int UpnpAdvertiser::upnpCallback(Upnp_EventType_e eventType,
     if (eventType == UPNP_CONTROL_ACTION_REQUEST && cookie) {
         auto* handler = static_cast<airshow::DlnaHandler*>(cookie);
         return handler->handleSoapAction(event);
+    }
+    if (eventType == UPNP_EVENT_SUBSCRIPTION_REQUEST && event) {
+        // Controllers that follow playback through UPnP events subscribe here.
+        // AirShow doesn't send events yet; log it so that is visible.
+        const auto* req = static_cast<const UpnpSubscriptionRequest*>(event);
+        g_message("UpnpAdvertiser: event subscription request for %s (AirShow sends no "
+                  "UPnP events; controllers must poll)",
+                  UpnpString_get_String(UpnpSubscriptionRequest_get_ServiceId(req)));
+        return UPNP_E_SUCCESS;
     }
     if (eventType == UPNP_CONTROL_ACTION_REQUEST) {
         // No handler registered — return 501 Not Implemented

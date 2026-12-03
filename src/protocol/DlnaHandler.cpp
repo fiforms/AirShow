@@ -17,6 +17,7 @@
 #include <QMetaObject>
 #include <QHostAddress>
 #include <QUrl>
+#include <QTimer>
 
 #include <algorithm>
 #include <cstdio>
@@ -64,7 +65,17 @@ static std::string getArgValue(IXML_Document* actionDoc, const char* argName) {
 DlnaHandler::DlnaHandler(ConnectionBridge* connectionBridge)
     : m_connectionBridge(connectionBridge)
     , m_running(false)
-{}
+{
+    m_progressTimer = new QTimer(this);
+    m_progressTimer->setInterval(500);
+    connect(m_progressTimer, &QTimer::timeout, this, &DlnaHandler::refreshProgress);
+}
+
+void DlnaHandler::refreshProgress() {
+    if (!m_pipeline) return;
+    m_positionNs = m_pipeline->queryPosition();
+    m_durationNs = m_pipeline->queryDuration();
+}
 
 DlnaHandler::~DlnaHandler() {
     stop();
@@ -82,6 +93,9 @@ void DlnaHandler::stop() {
 
     // Stop URI pipeline if a DLNA session is active
     QMetaObject::invokeMethod(this, [this]() {
+        m_progressTimer->stop();
+        m_positionNs = -1;
+        m_durationNs = -1;
         if (m_pipeline) {
             bool wasPlaying = false;
             {
@@ -103,7 +117,7 @@ void DlnaHandler::stop() {
 
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
-        m_sessionIp.clear();
+        m_approvedIps.clear();
     }
     m_running = false;
 }
@@ -126,37 +140,24 @@ DlnaHandler::ActionKind DlnaHandler::classifyAction(const std::string& a) {
     return ActionKind::Control;
 }
 
-bool DlnaHandler::sessionActiveFor(const QString& ip) {
-    const auto now = std::chrono::steady_clock::now();
-    if (!m_sessionIp.isEmpty() && now - m_sessionLastSeen > kSessionIdleTimeout)
-        m_sessionIp.clear();
-    if (m_sessionIp.isEmpty() || m_sessionIp != ip) return false;
-    m_sessionLastSeen = now;
-    return true;
-}
-
 bool DlnaHandler::authorizeAction(ActionKind kind, const QString& peerIp, const QString& detail) {
     if (!m_securityManager) return true;
-    if (kind == ActionKind::Read) {
-        std::lock_guard<std::mutex> lock(m_sessionMutex);
-        sessionActiveFor(peerIp);  // polling keeps the approved session alive
-        return true;
-    }
+    if (kind == ActionKind::Read) return true;
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
-        if (sessionActiveFor(peerIp)) return true;  // next track, pause, seek, ...
+        if (m_approvedIps.count(peerIp)) return true;
     }
-    if (kind == ActionKind::Control) return false;  // no approved session for this device
+    if (kind == ActionKind::Control) return false;  // never approved
 
     const QString name = detail.isEmpty()
         ? QStringLiteral("DLNA Controller")
         : QStringLiteral("DLNA Controller (plays media from %1)").arg(detail);
-    // remember=false: an IP address is not a stable device identity.
+    // remember=false: an IP address is not a stable device identity, so the
+    // approval stays in memory (m_approvedIps) and never reaches the config file.
     if (!m_securityManager->checkConnection(name, QStringLiteral("DLNA"), peerIp, false))
         return false;
     std::lock_guard<std::mutex> lock(m_sessionMutex);
-    m_sessionIp = peerIp;
-    m_sessionLastSeen = std::chrono::steady_clock::now();
+    m_approvedIps.insert(peerIp);
     return true;
 }
 
@@ -199,14 +200,38 @@ int DlnaHandler::handleSoapAction(const void* event) {
                     UpnpActionRequest_get_ActionRequest(req), "CurrentURI");
                 detail = QUrl(QString::fromStdString(uri)).host();
             }
+            {   // Trace what controllers ask for: one-off actions as they happen,
+                // the frequently repeated ones (Play, polled queries) as a count
+                // per 5 s with the last position we reported
+                const bool oneOff = kind == ActionKind::Start || action == "Stop" ||
+                                    action == "Pause" || action == "Seek" ||
+                                    action == "SetVolume" || action == "SetMute";
+                std::lock_guard<std::mutex> lock(m_sessionMutex);
+                const auto now = std::chrono::steady_clock::now();
+                if (oneOff) {
+                    qDebug("DlnaHandler: %s from %s", action.c_str(),
+                           qPrintable(clientAddr.toString()));
+                } else {
+                    ++m_actionCounts[action];
+                }
+                if (!m_actionCounts.empty() &&
+                    now - m_lastActionSummary >= std::chrono::seconds(5)) {
+                    std::string line;
+                    for (const auto& [name, n] : m_actionCounts)
+                        line += " " + name + "=" + std::to_string(n);
+                    std::string lastPos;
+                    { std::lock_guard<std::mutex> sl(m_stateMutex); lastPos = m_lastPositionReply; }
+                    qDebug("DlnaHandler: requests from %s, last 5 s:%s%s%s",
+                           qPrintable(clientAddr.toString()), line.c_str(),
+                           lastPos.empty() ? "" : "; last position reply ", lastPos.c_str());
+                    m_actionCounts.clear();
+                    m_lastActionSummary = now;
+                }
+            }
             if (!authorizeAction(kind, clientAddr.toString(), detail)) {
                 UpnpActionRequest_set_ErrCode(
                     const_cast<UpnpActionRequest*>(req), 401);
                 return UPNP_E_SUCCESS;
-            }
-            if (action == "Stop") {  // the cast is over; the next one asks again
-                std::lock_guard<std::mutex> lock(m_sessionMutex);
-                m_sessionIp.clear();
             }
         }
     }
@@ -238,18 +263,18 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "GetDeviceCapabilities") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "PlayMedia", "NETWORK");
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "RecMedia", "NOT_IMPLEMENTED");
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "RecQualityModes", "NOT_IMPLEMENTED");
     } else if (strcmp(actionName, "GetTransportSettings") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetTransportSettingsResponse",
+        UpnpAddToActionResponse(doc, "GetTransportSettings",
             kAvtServiceType, "PlayMode", "NORMAL");
-        UpnpAddToActionResponse(doc, "GetTransportSettingsResponse",
+        UpnpAddToActionResponse(doc, "GetTransportSettings",
             kAvtServiceType, "RecQualityMode", "NOT_IMPLEMENTED");
     } else if (strcmp(actionName, "GetCurrentTransportActions") == 0) {
         TransportState state;
@@ -265,7 +290,7 @@ int DlnaHandler::handleSoapAction(const void* event) {
         }
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentTransportActionsResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentTransportActions",
             kAvtServiceType, "Actions", actions);
     // RenderingControl actions
     } else if (strcmp(actionName, "SetVolume") == 0) {
@@ -280,13 +305,13 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "ListPresets") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "ListPresetsResponse",
+        UpnpAddToActionResponse(doc, "ListPresets",
             kRcServiceType, "CurrentPresetNameList", "FactoryDefaults");
     } else if (strcmp(actionName, "SelectPreset") == 0) {
         // Accept any preset name — no-op renderer
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "SelectPresetResponse",
+        UpnpAddToActionResponse(doc, "SelectPreset",
             kRcServiceType, nullptr, nullptr);
     // ConnectionManager actions
     } else if (strcmp(actionName, "GetProtocolInfo") == 0) {
@@ -294,24 +319,24 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "GetCurrentConnectionIDs") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionIDsResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionIDs",
             kCmServiceType, "ConnectionIDs", "0");
     } else if (strcmp(actionName, "GetCurrentConnectionInfo") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "RcsID", "0");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "AVTransportID", "0");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "ProtocolInfo", "");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "PeerConnectionManager", "");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "PeerConnectionID", "-1");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "Direction", "Input");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "Status", "OK");
     } else {
         // Unknown action — return 401 Invalid Action
@@ -379,6 +404,8 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
         m_currentMetadata = metadata;
         m_transportState  = TransportState::STOPPED;
     }
+    m_positionNs = -1;
+    m_durationNs = -1;
 
     // CRITICAL threading rule (Pitfall 1 from RESEARCH.md): queue onto Qt main thread.
     // setUri() stops any current playback (GST_STATE_NULL) then sets the new URI
@@ -397,7 +424,7 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetAVTransportURIResponse",
+    UpnpAddToActionResponse(doc, "SetAVTransportURI",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -408,9 +435,15 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
         if (m_pipeline) {
             m_pipeline->playUri();
         }
-        if (m_connectionBridge) {
+        // Controllers send Play repeatedly; announcing each one re-shows the
+        // "connected" toast over the video.
+        if (m_connectionBridge &&
+            !(m_connectionBridge->isConnected() &&
+              m_connectionBridge->protocol() == QLatin1String("DLNA"))) {
             m_connectionBridge->setConnected(true, "DLNA Controller", "DLNA");
         }
+        refreshProgress();
+        m_progressTimer->start();
     }, Qt::QueuedConnection);
 
     {
@@ -420,7 +453,7 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "PlayResponse",
+    UpnpAddToActionResponse(doc, "Play",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -428,6 +461,9 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
 int DlnaHandler::onStop(const void* /*req*/, void** result) {
     // Queue pipeline and HUD updates on main thread (Pitfall 1 from RESEARCH.md)
     QMetaObject::invokeMethod(this, [this]() {
+        m_progressTimer->stop();
+        m_positionNs = -1;
+        m_durationNs = -1;
         if (m_pipeline) {
             m_pipeline->stopUri();
         }
@@ -443,7 +479,7 @@ int DlnaHandler::onStop(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "StopResponse",
+    UpnpAddToActionResponse(doc, "Stop",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -463,7 +499,7 @@ int DlnaHandler::onPause(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "PauseResponse",
+    UpnpAddToActionResponse(doc, "Pause",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -492,7 +528,7 @@ int DlnaHandler::onSeek(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SeekResponse",
+    UpnpAddToActionResponse(doc, "Seek",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -505,19 +541,19 @@ int DlnaHandler::onGetTransportInfo(const void* /*req*/, void** result) {
     }
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentTransportState", state);
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentTransportStatus", "OK");
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentSpeed", "1");
     return UPNP_E_SUCCESS;
 }
 
 int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
     // Query position and duration from pipeline (Pitfall 6: duration may be -1 for streams)
-    gint64 pos = (m_pipeline) ? m_pipeline->queryPosition() : -1;
-    gint64 dur = (m_pipeline) ? m_pipeline->queryDuration() : -1;
+    gint64 pos = m_positionNs.load();
+    gint64 dur = m_durationNs.load();
 
     std::string posStr = (pos >= 0) ? formatGstTime(pos) : "0:00:00";
     std::string durStr = (dur >= 0) ? formatGstTime(dur) : "NOT_IMPLEMENTED";
@@ -533,30 +569,34 @@ int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
     }
 
     const char* trackNum = (stopped && trackUri.empty()) ? "0" : "1";
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_lastPositionReply = posStr + " / " + durStr;
+    }
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "Track", trackNum);
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackDuration", durStr.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackMetaData", trackMeta.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackURI", trackUri.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "RelTime", posStr.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "AbsTime", "NOT_IMPLEMENTED");
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "RelCount", "2147483647");
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "AbsCount", "2147483647");
     return UPNP_E_SUCCESS;
 }
 
 int DlnaHandler::onGetMediaInfo(const void* /*req*/, void** result) {
-    gint64 dur = (m_pipeline) ? m_pipeline->queryDuration() : -1;
+    gint64 dur = m_durationNs.load();
     std::string durStr = (dur >= 0) ? formatGstTime(dur) : "NOT_IMPLEMENTED";
 
     std::string currentUri;
@@ -571,23 +611,23 @@ int DlnaHandler::onGetMediaInfo(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NrTracks", hasUri ? "1" : "0");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "MediaDuration", durStr.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "CurrentURI", currentUri.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "CurrentURIMetaData", currentMeta.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NextURI", "");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NextURIMetaData", "");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "PlayMedium", "NETWORK");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "RecordMedium", "NOT_IMPLEMENTED");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "WriteStatus", "NOT_IMPLEMENTED");
     return UPNP_E_SUCCESS;
 }
@@ -618,7 +658,7 @@ int DlnaHandler::onSetVolume(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetVolumeResponse",
+    UpnpAddToActionResponse(doc, "SetVolume",
         kRcServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -630,7 +670,7 @@ int DlnaHandler::onGetVolume(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetVolumeResponse",
+    UpnpAddToActionResponse(doc, "GetVolume",
         kRcServiceType, "CurrentVolume", std::to_string(upnpVol).c_str());
     return UPNP_E_SUCCESS;
 }
@@ -651,7 +691,7 @@ int DlnaHandler::onSetMute(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetMuteResponse",
+    UpnpAddToActionResponse(doc, "SetMute",
         kRcServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -661,7 +701,7 @@ int DlnaHandler::onGetMute(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetMuteResponse",
+    UpnpAddToActionResponse(doc, "GetMute",
         kRcServiceType, "CurrentMute", muted ? "1" : "0");
     return UPNP_E_SUCCESS;
 }
@@ -688,9 +728,9 @@ int DlnaHandler::onGetProtocolInfo(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetProtocolInfoResponse",
+    UpnpAddToActionResponse(doc, "GetProtocolInfo",
         kCmServiceType, "Source", "");
-    UpnpAddToActionResponse(doc, "GetProtocolInfoResponse",
+    UpnpAddToActionResponse(doc, "GetProtocolInfo",
         kCmServiceType, "Sink", kSinkProtocolInfo);
     return UPNP_E_SUCCESS;
 }

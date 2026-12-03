@@ -4,10 +4,15 @@
 #include <string>
 #include <mutex>
 #include <chrono>
+#include <atomic>
+#include <map>
+#include <set>
 #include <QString>
 
 // gint64 forward: include gst types via glib primitives to avoid full GStreamer pull in header
 #include <glib.h>
+
+class QTimer;
 
 namespace airshow {
 
@@ -54,14 +59,13 @@ public:
     };
     static ActionKind classifyAction(const std::string& actionName);
 
-    // Approval policy for one SOAP action from peerIp. Approval is per cast session:
-    // asked on Start, kept in memory only (never added to the trusted list, since an
-    // IP address isn't a device), bound to that IP, and dropped on Stop, after
-    // kSessionIdleTimeout without any request from it, or when the handler stops.
+    // Approval policy for one SOAP action from peerIp. A device is asked once, when
+    // it starts a cast; the approval is kept in memory for the rest of the program's
+    // run and is never written to the trusted list (an IP address isn't a device
+    // identity, so it must not outlive the run). It is dropped when the handler
+    // stops. Control actions are accepted only from approved IPs.
     // `detail` (e.g. the media host) is shown in the prompt. Blocks while prompting.
     bool authorizeAction(ActionKind kind, const QString& peerIp, const QString& detail = {});
-
-    static constexpr std::chrono::seconds kSessionIdleTimeout{120};
 
     // Exposed for testing: parse "H:MM:SS" or "H+:MM:SS" to GStreamer nanoseconds
     static gint64 parseTimeString(const std::string& t);
@@ -96,11 +100,21 @@ private:
     std::string       m_currentMetadata;
     std::mutex        m_stateMutex;
 
-    // Approved cast session (see authorizeAction)
+    // Playback position/duration (ns, -1 = unknown). Refreshed on the main thread
+    // while playing; SOAP threads read these instead of touching the pipeline,
+    // which the main thread may rebuild at any time.
+    std::atomic<gint64> m_positionNs{-1};
+    std::atomic<gint64> m_durationNs{-1};
+    QTimer*             m_progressTimer = nullptr;
+    void refreshProgress();                 // main thread
+    // Request trace: counts per action since the last summary line (m_sessionMutex)
+    std::map<std::string, int> m_actionCounts;
+    std::chrono::steady_clock::time_point m_lastActionSummary;
+    std::string m_lastPositionReply;        // "pos / dur" last sent (m_stateMutex)
+
+    // IPs approved during this run (see authorizeAction)
     std::mutex        m_sessionMutex;
-    QString           m_sessionIp;
-    std::chrono::steady_clock::time_point m_sessionLastSeen;
-    bool sessionActiveFor(const QString& ip);  // m_sessionMutex held; expires stale sessions
+    std::set<QString> m_approvedIps;
 };
 
 } // namespace airshow

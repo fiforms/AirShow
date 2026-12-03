@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 #include "protocol/DlnaHandler.h"
+#include "discovery/UpnpAdvertiser.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
 #include <gst/gst.h>
 #include "security/SecurityManager.h"
 #include "settings/AppSettings.h"
 #include <QCoreApplication>
+#include <QXmlStreamReader>
+#include <QSet>
 #include <QSettings>
 #include <atomic>
 #include <memory>
@@ -177,6 +180,23 @@ TEST_F(DlnaApprovalTest, ControlWithoutSessionIsRefusedSilently) {
     EXPECT_EQ(prompts, 0);
 }
 
+TEST_F(DlnaApprovalTest, ApprovalLastsForTheRunNotJustOneCast) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // e.g. Stop
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));    // next video: no new prompt
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(DlnaApprovalTest, EachApprovedIpControlsItsOwnCasts) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.9"));
+    EXPECT_EQ(prompts, 2);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.9"));
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.77"));
+}
+
 TEST_F(DlnaApprovalTest, StartPromptsOnceThenSessionAllowsControl) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     EXPECT_EQ(prompts, 1);
@@ -190,18 +210,19 @@ TEST_F(DlnaApprovalTest, ApprovalIsNeverStored) {
     EXPECT_FALSE(settings->trustedDevices().contains("192.168.1.5"));
 }
 
-TEST_F(DlnaApprovalTest, OtherIpCannotControlAnApprovedSession) {
+TEST_F(DlnaApprovalTest, UnapprovedIpCannotControl) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     EXPECT_FALSE(auth(Kind::Control, "192.168.1.9"));
     EXPECT_EQ(prompts, 1);
 }
 
-TEST_F(DlnaApprovalTest, OtherIpStartingGetsItsOwnPrompt) {
+TEST_F(DlnaApprovalTest, DeniedIpIsAskedAgainNextTime) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     answer = false;
     EXPECT_FALSE(auth(Kind::Start, "192.168.1.9"));
-    EXPECT_EQ(prompts, 2);
-    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // denied start doesn't end the session
+    EXPECT_FALSE(auth(Kind::Start, "192.168.1.9"));
+    EXPECT_EQ(prompts, 3);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // denied start doesn't affect it
 }
 
 TEST_F(DlnaApprovalTest, DeniedStartDoesNotCreateSession) {
@@ -216,9 +237,80 @@ TEST_F(DlnaApprovalTest, OldTrustEntryIsNotHonoured) {
     EXPECT_EQ(prompts, 1);
 }
 
-TEST_F(DlnaApprovalTest, StopHandlerEndsSession) {
+TEST_F(DlnaApprovalTest, StoppingTheHandlerForgetsApprovals) {
     EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
     handler->start();
     handler->stop();
     EXPECT_FALSE(auth(Kind::Control, "192.168.1.5"));
+}
+
+// ── DLNA interface selection ──────────────────────────────────────────────────
+
+TEST(UpnpAdvertiserTest, VirtualInterfacesAreSkipped) {
+    using A = airshow::UpnpAdvertiser;
+    for (const char* n : {"docker0", "veth1a2b3c", "br-0123456789ab", "virbr0", "tun0", "wg0",
+                          "tailscale0", "vboxnet0", "podman0"})
+        EXPECT_TRUE(A::isVirtualInterfaceName(n)) << n;
+    for (const char* n : {"wlp2s0", "wlan0", "eth0", "enp3s0", "eno1", "end0"})
+        EXPECT_FALSE(A::isVirtualInterfaceName(n)) << n;
+}
+
+// ── Service descriptions (SCPD) ───────────────────────────────────────────────
+
+namespace {
+struct ScpdInfo {
+    bool wellFormed = false;
+    QSet<QString> stateVars;
+    // action name -> argument names; related variables referenced by arguments
+    QMap<QString, QStringList> actions;
+    QSet<QString> related;
+};
+
+ScpdInfo parseScpd(const std::string& xml) {
+    ScpdInfo r;
+    QXmlStreamReader x(QByteArray::fromStdString(xml));
+    QString action, arg;
+    while (!x.atEnd()) {
+        x.readNext();
+        if (!x.isStartElement()) continue;
+        const QString n = x.name().toString();
+        if (n == "stateVariable") {
+            x.readNextStartElement();  // <name>
+            r.stateVars.insert(x.readElementText());
+        } else if (n == "action") {
+            x.readNextStartElement();
+            action = x.readElementText();
+            r.actions[action];
+        } else if (n == "argument") {
+            x.readNextStartElement();
+            r.actions[action] << x.readElementText();
+        } else if (n == "relatedStateVariable") {
+            r.related.insert(x.readElementText());
+        }
+    }
+    r.wellFormed = !x.hasError();
+    return r;
+}
+} // namespace
+
+TEST(UpnpScpdTest, EveryActionDeclaresItsArgumentsAndTheyResolve) {
+    using S = airshow::UpnpAdvertiser::Scpd;
+    for (S which : {S::AvTransport, S::RenderingControl, S::ConnectionManager}) {
+        const ScpdInfo info = parseScpd(airshow::UpnpAdvertiser::scpdXml(which));
+        ASSERT_TRUE(info.wellFormed);
+        ASSERT_FALSE(info.actions.isEmpty());
+        for (auto it = info.actions.begin(); it != info.actions.end(); ++it)
+            EXPECT_FALSE(it.value().isEmpty()) << it.key().toStdString() << " has no arguments";
+        for (const QString& v : info.related)
+            EXPECT_TRUE(info.stateVars.contains(v)) << v.toStdString() << " is not a state variable";
+    }
+}
+
+TEST(UpnpScpdTest, KeyActionArguments) {
+    const ScpdInfo avt = parseScpd(
+        airshow::UpnpAdvertiser::scpdXml(airshow::UpnpAdvertiser::Scpd::AvTransport));
+    EXPECT_EQ(avt.actions["SetAVTransportURI"],
+              (QStringList{"InstanceID", "CurrentURI", "CurrentURIMetaData"}));
+    EXPECT_EQ(avt.actions["Seek"], (QStringList{"InstanceID", "Unit", "Target"}));
+    EXPECT_TRUE(avt.actions["GetPositionInfo"].contains("RelTime"));
 }
