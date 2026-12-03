@@ -3,7 +3,13 @@
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
 #include <gst/gst.h>
+#include "security/SecurityManager.h"
+#include "settings/AppSettings.h"
 #include <QCoreApplication>
+#include <QSettings>
+#include <atomic>
+#include <memory>
+#include <thread>
 
 // Minimal QCoreApplication for Qt tests
 // DlnaHandler is a QObject, needs a QCoreApplication instance
@@ -101,4 +107,118 @@ TEST(DlnaHandlerTest, StartStopWithPipeline) {
     EXPECT_TRUE(handler.isRunning());
     handler.stop();
     EXPECT_FALSE(handler.isRunning());
+}
+
+// ── Per-session approval policy ───────────────────────────────────────────────
+
+class DlnaApprovalTest : public ::testing::Test {
+protected:
+    using Kind = airshow::DlnaHandler::ActionKind;
+
+    void SetUp() override {
+        clear();
+        settings = std::make_unique<airshow::AppSettings>();
+        settings->setRequireApproval(true);
+        security = std::make_unique<airshow::SecurityManager>(*settings);
+        security->setApprovalTimeoutMs(2000);
+        handler = std::make_unique<airshow::DlnaHandler>(&bridge);
+        handler->setSecurityManager(security.get());
+        QObject::connect(security.get(), &airshow::SecurityManager::requestApproval,
+                         security.get(),
+                         [this](const QString& id, const QString&, const QString&) {
+                             ++prompts;
+                             security->resolveApproval(id, answer);
+                         }, Qt::DirectConnection);
+    }
+    void TearDown() override {
+        handler.reset();
+        security.reset();
+        settings.reset();
+        clear();
+    }
+    static void clear() { QSettings s; s.remove("security"); s.sync(); }
+
+    // authorizeAction blocks while prompting, so run it off the Qt thread and
+    // keep the event loop turning for the queued approval request.
+    bool auth(Kind kind, const QString& ip) {
+        std::atomic<bool> done{false};
+        bool result = false;
+        std::thread t([&] { result = handler->authorizeAction(kind, ip, "example.com"); done = true; });
+        while (!done) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        t.join();
+        return result;
+    }
+
+    airshow::ConnectionBridge bridge;
+    std::unique_ptr<airshow::AppSettings> settings;
+    std::unique_ptr<airshow::SecurityManager> security;
+    std::unique_ptr<airshow::DlnaHandler> handler;
+    std::atomic<int> prompts{0};
+    bool answer = true;
+};
+
+TEST(DlnaClassifyTest, ActionKinds) {
+    using K = airshow::DlnaHandler::ActionKind;
+    for (const char* a : {"GetTransportInfo", "GetPositionInfo", "GetMediaInfo", "GetVolume",
+                          "GetMute", "GetProtocolInfo", "GetDeviceCapabilities", "ListPresets"})
+        EXPECT_EQ(airshow::DlnaHandler::classifyAction(a), K::Read) << a;
+    EXPECT_EQ(airshow::DlnaHandler::classifyAction("SetAVTransportURI"), K::Start);
+    for (const char* a : {"Play", "Pause", "Stop", "Seek", "SetVolume", "SetMute", "Next", "Bogus"})
+        EXPECT_EQ(airshow::DlnaHandler::classifyAction(a), K::Control) << a;
+}
+
+TEST_F(DlnaApprovalTest, ReadsNeverPrompt) {
+    EXPECT_TRUE(auth(Kind::Read, "192.168.1.5"));
+    EXPECT_EQ(prompts, 0);
+}
+
+TEST_F(DlnaApprovalTest, ControlWithoutSessionIsRefusedSilently) {
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.5"));
+    EXPECT_EQ(prompts, 0);
+}
+
+TEST_F(DlnaApprovalTest, StartPromptsOnceThenSessionAllowsControl) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_EQ(prompts, 1);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));  // next track, same session
+    EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(DlnaApprovalTest, ApprovalIsNeverStored) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_FALSE(settings->trustedDevices().contains("192.168.1.5"));
+}
+
+TEST_F(DlnaApprovalTest, OtherIpCannotControlAnApprovedSession) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.9"));
+    EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(DlnaApprovalTest, OtherIpStartingGetsItsOwnPrompt) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    answer = false;
+    EXPECT_FALSE(auth(Kind::Start, "192.168.1.9"));
+    EXPECT_EQ(prompts, 2);
+    EXPECT_TRUE(auth(Kind::Control, "192.168.1.5"));  // denied start doesn't end the session
+}
+
+TEST_F(DlnaApprovalTest, DeniedStartDoesNotCreateSession) {
+    answer = false;
+    EXPECT_FALSE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.5"));
+}
+
+TEST_F(DlnaApprovalTest, OldTrustEntryIsNotHonoured) {
+    settings->addTrustedDevice("192.168.1.5");  // e.g. left by an earlier version
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(DlnaApprovalTest, StopHandlerEndsSession) {
+    EXPECT_TRUE(auth(Kind::Start, "192.168.1.5"));
+    handler->start();
+    handler->stop();
+    EXPECT_FALSE(auth(Kind::Control, "192.168.1.5"));
 }

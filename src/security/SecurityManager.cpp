@@ -128,13 +128,14 @@ bool SecurityManager::isTrusted(const QString& deviceIdentifier) const {
 
 std::optional<bool> SecurityManager::decideWithoutPrompt(const QString& deviceName,
                                                          const QString& protocol,
-                                                         const QString& deviceIdentifier) const {
+                                                         const QString& deviceIdentifier,
+                                                         bool remember) const {
     // Approval disabled (and not overridden for this run) — allow all local connections
     if (m_approvalMode == ApprovalMode::Settings && !m_settings.requireApproval()) {
         return true;
     }
     // Already trusted — skip prompt
-    if (isTrusted(deviceIdentifier)) {
+    if ((remember || m_approvalMode == ApprovalMode::KnownOnly) && isTrusted(deviceIdentifier)) {
         return true;
     }
     if (m_approvalMode == ApprovalMode::KnownOnly) {
@@ -148,8 +149,9 @@ std::optional<bool> SecurityManager::decideWithoutPrompt(const QString& deviceNa
 
 bool SecurityManager::checkConnection(const QString& deviceName,
                                       const QString& protocol,
-                                      const QString& deviceIdentifier) {
-    if (const auto decided = decideWithoutPrompt(deviceName, protocol, deviceIdentifier)) {
+                                      const QString& deviceIdentifier,
+                                      bool remember) {
+    if (const auto decided = decideWithoutPrompt(deviceName, protocol, deviceIdentifier, remember)) {
         return *decided;
     }
 
@@ -159,6 +161,7 @@ bool SecurityManager::checkConnection(const QString& deviceName,
     req->deviceName      = deviceName;
     req->protocol        = protocol;
     req->deviceIdentifier = deviceIdentifier;
+    req->remember         = remember;
 
     // Dispatch to Qt event loop (QueuedConnection marshals across thread boundary)
     QMetaObject::invokeMethod(this, [this, req]() {
@@ -216,7 +219,7 @@ void SecurityManager::resolveApproval(const QString& requestId, bool approved) {
         auto req = syncIt.value();
         m_pendingRequests.erase(syncIt);
         req->approved = approved;
-        if (approved && !req->deviceIdentifier.isEmpty()) {
+        if (approved && req->remember && !req->deviceIdentifier.isEmpty()) {
             m_settings.addTrustedDevice(req->deviceIdentifier, req->deviceName, req->protocol);
         }
         req->semaphore.release(1);  // Unblocks the protocol callback thread

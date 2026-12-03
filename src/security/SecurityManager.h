@@ -24,6 +24,7 @@ struct ApprovalRequest {
     QString    deviceIdentifier;
     QSemaphore semaphore{0};    // Starts locked; released by resolveApproval()
     bool       approved{false};
+    bool       remember{true};  // add to the trusted list on approval
 };
 
 // ---------------------------------------------------------------------------
@@ -66,9 +67,15 @@ public:
     //   (b) the timeout expires (auto-deny).
     //
     // Returns true if the connection should be allowed.
+    //
+    // remember=false is for identifiers that don't identify a device (a bare IP
+    // address): an earlier trust entry is not honoured, and approval is not
+    // stored. The caller keeps the approval for as long as its own session lasts.
+    // (--approval known-only still admits entries already in the trusted list.)
     bool checkConnection(const QString& deviceName,
                          const QString& protocol,
-                         const QString& deviceIdentifier);
+                         const QString& deviceIdentifier,
+                         bool remember = true);
 
     // Alias used in tests to distinguish the sync variant explicitly.
     bool checkConnectionSync(const QString& deviceName,
@@ -143,7 +150,8 @@ private:
     // prompt, nullopt if the user has to be asked
     std::optional<bool> decideWithoutPrompt(const QString& deviceName,
                                             const QString& protocol,
-                                            const QString& deviceIdentifier) const;
+                                            const QString& deviceIdentifier,
+                                            bool remember = true) const;
 
     // Both maps are Qt-thread-only (accessed only inside invokeMethod lambdas
     // and resolveApproval). The semaphore in each ApprovalRequest acts as the

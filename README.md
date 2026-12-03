@@ -226,7 +226,7 @@ qml/
 
 AirShow includes three security layers:
 
-1. **Device Approval** --- new devices trigger an Allow/Deny dialog before mirroring starts. The dialog works without a mouse (kiosks, remote controls that act as keyboards): Enter picks the highlighted button (Allow at first), the arrow keys and Tab switch, Esc denies. Approved devices are remembered: AirPlay devices by their device ID, Windows (Miracast) by its source ID, Android phones (Miracast) by their Wi-Fi Direct device address (phones that randomize it are asked again after it changes), Google Cast and DLNA senders by IP address. These identifiers are not proof of identity: a device on your network that copies one is admitted too. To see or forget remembered devices (no display needed, also while AirShow runs):
+1. **Device Approval** --- new devices trigger an Allow/Deny dialog before mirroring starts. The dialog works without a mouse (kiosks, remote controls that act as keyboards): Enter picks the highlighted button (Allow at first), the arrow keys and Tab switch, Esc denies. Approved devices are remembered: AirPlay devices by their device ID, Windows (Miracast) by its source ID, Android phones (Miracast) by their Wi-Fi Direct device address (phones that randomize it are asked again after it changes), Google Cast senders by IP address. DLNA senders are asked once per cast and never remembered (an IP address is no device identity): during a cast only the approved device can control playback, and a session ends on Stop or after 2 minutes without a request. These identifiers are not proof of identity: a device on your network that copies one is admitted too. To see or forget remembered devices (no display needed, also while AirShow runs):
 
    ```bash
    airshow --list-remembered
