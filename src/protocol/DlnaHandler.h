@@ -4,11 +4,15 @@
 #include <string>
 #include <mutex>
 #include <chrono>
+#include <atomic>
+#include <map>
 #include <set>
 #include <QString>
 
 // gint64 forward: include gst types via glib primitives to avoid full GStreamer pull in header
 #include <glib.h>
+
+class QTimer;
 
 namespace airshow {
 
@@ -95,6 +99,18 @@ private:
     std::string       m_currentUri;
     std::string       m_currentMetadata;
     std::mutex        m_stateMutex;
+
+    // Playback position/duration (ns, -1 = unknown). Refreshed on the main thread
+    // while playing; SOAP threads read these instead of touching the pipeline,
+    // which the main thread may rebuild at any time.
+    std::atomic<gint64> m_positionNs{-1};
+    std::atomic<gint64> m_durationNs{-1};
+    QTimer*             m_progressTimer = nullptr;
+    void refreshProgress();                 // main thread
+    // Request trace: counts per action since the last summary line (m_sessionMutex)
+    std::map<std::string, int> m_actionCounts;
+    std::chrono::steady_clock::time_point m_lastActionSummary;
+    std::string m_lastPositionReply;        // "pos / dur" last sent (m_stateMutex)
 
     // IPs approved during this run (see authorizeAction)
     std::mutex        m_sessionMutex;

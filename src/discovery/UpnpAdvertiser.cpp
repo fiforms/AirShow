@@ -5,6 +5,8 @@
 // libupnp headers (upnp.h includes Callback.h transitively)
 #include <upnp.h>
 #include <upnptools.h>
+#include <UpnpSubscriptionRequest.h>
+#include <UpnpString.h>
 
 #include <QSettings>
 #include <QUuid>
@@ -434,6 +436,15 @@ int UpnpAdvertiser::upnpCallback(Upnp_EventType_e eventType,
     if (eventType == UPNP_CONTROL_ACTION_REQUEST && cookie) {
         auto* handler = static_cast<airshow::DlnaHandler*>(cookie);
         return handler->handleSoapAction(event);
+    }
+    if (eventType == UPNP_EVENT_SUBSCRIPTION_REQUEST && event) {
+        // Controllers that follow playback through UPnP events subscribe here.
+        // AirShow doesn't send events yet; log it so that is visible.
+        const auto* req = static_cast<const UpnpSubscriptionRequest*>(event);
+        g_message("UpnpAdvertiser: event subscription request for %s (AirShow sends no "
+                  "UPnP events; controllers must poll)",
+                  UpnpString_get_String(UpnpSubscriptionRequest_get_ServiceId(req)));
+        return UPNP_E_SUCCESS;
     }
     if (eventType == UPNP_CONTROL_ACTION_REQUEST) {
         // No handler registered — return 501 Not Implemented

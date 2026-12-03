@@ -17,6 +17,7 @@
 #include <QMetaObject>
 #include <QHostAddress>
 #include <QUrl>
+#include <QTimer>
 
 #include <algorithm>
 #include <cstdio>
@@ -64,7 +65,17 @@ static std::string getArgValue(IXML_Document* actionDoc, const char* argName) {
 DlnaHandler::DlnaHandler(ConnectionBridge* connectionBridge)
     : m_connectionBridge(connectionBridge)
     , m_running(false)
-{}
+{
+    m_progressTimer = new QTimer(this);
+    m_progressTimer->setInterval(500);
+    connect(m_progressTimer, &QTimer::timeout, this, &DlnaHandler::refreshProgress);
+}
+
+void DlnaHandler::refreshProgress() {
+    if (!m_pipeline) return;
+    m_positionNs = m_pipeline->queryPosition();
+    m_durationNs = m_pipeline->queryDuration();
+}
 
 DlnaHandler::~DlnaHandler() {
     stop();
@@ -82,6 +93,9 @@ void DlnaHandler::stop() {
 
     // Stop URI pipeline if a DLNA session is active
     QMetaObject::invokeMethod(this, [this]() {
+        m_progressTimer->stop();
+        m_positionNs = -1;
+        m_durationNs = -1;
         if (m_pipeline) {
             bool wasPlaying = false;
             {
@@ -185,6 +199,34 @@ int DlnaHandler::handleSoapAction(const void* event) {
                 const std::string uri = getArgValue(
                     UpnpActionRequest_get_ActionRequest(req), "CurrentURI");
                 detail = QUrl(QString::fromStdString(uri)).host();
+            }
+            {   // Trace what controllers ask for: one-off actions as they happen,
+                // the frequently repeated ones (Play, polled queries) as a count
+                // per 5 s with the last position we reported
+                const bool oneOff = kind == ActionKind::Start || action == "Stop" ||
+                                    action == "Pause" || action == "Seek" ||
+                                    action == "SetVolume" || action == "SetMute";
+                std::lock_guard<std::mutex> lock(m_sessionMutex);
+                const auto now = std::chrono::steady_clock::now();
+                if (oneOff) {
+                    qDebug("DlnaHandler: %s from %s", action.c_str(),
+                           qPrintable(clientAddr.toString()));
+                } else {
+                    ++m_actionCounts[action];
+                }
+                if (!m_actionCounts.empty() &&
+                    now - m_lastActionSummary >= std::chrono::seconds(5)) {
+                    std::string line;
+                    for (const auto& [name, n] : m_actionCounts)
+                        line += " " + name + "=" + std::to_string(n);
+                    std::string lastPos;
+                    { std::lock_guard<std::mutex> sl(m_stateMutex); lastPos = m_lastPositionReply; }
+                    qDebug("DlnaHandler: requests from %s, last 5 s:%s%s%s",
+                           qPrintable(clientAddr.toString()), line.c_str(),
+                           lastPos.empty() ? "" : "; last position reply ", lastPos.c_str());
+                    m_actionCounts.clear();
+                    m_lastActionSummary = now;
+                }
             }
             if (!authorizeAction(kind, clientAddr.toString(), detail)) {
                 UpnpActionRequest_set_ErrCode(
@@ -362,6 +404,8 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
         m_currentMetadata = metadata;
         m_transportState  = TransportState::STOPPED;
     }
+    m_positionNs = -1;
+    m_durationNs = -1;
 
     // CRITICAL threading rule (Pitfall 1 from RESEARCH.md): queue onto Qt main thread.
     // setUri() stops any current playback (GST_STATE_NULL) then sets the new URI
@@ -391,9 +435,15 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
         if (m_pipeline) {
             m_pipeline->playUri();
         }
-        if (m_connectionBridge) {
+        // Controllers send Play repeatedly; announcing each one re-shows the
+        // "connected" toast over the video.
+        if (m_connectionBridge &&
+            !(m_connectionBridge->isConnected() &&
+              m_connectionBridge->protocol() == QLatin1String("DLNA"))) {
             m_connectionBridge->setConnected(true, "DLNA Controller", "DLNA");
         }
+        refreshProgress();
+        m_progressTimer->start();
     }, Qt::QueuedConnection);
 
     {
@@ -411,6 +461,9 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
 int DlnaHandler::onStop(const void* /*req*/, void** result) {
     // Queue pipeline and HUD updates on main thread (Pitfall 1 from RESEARCH.md)
     QMetaObject::invokeMethod(this, [this]() {
+        m_progressTimer->stop();
+        m_positionNs = -1;
+        m_durationNs = -1;
         if (m_pipeline) {
             m_pipeline->stopUri();
         }
@@ -499,8 +552,8 @@ int DlnaHandler::onGetTransportInfo(const void* /*req*/, void** result) {
 
 int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
     // Query position and duration from pipeline (Pitfall 6: duration may be -1 for streams)
-    gint64 pos = (m_pipeline) ? m_pipeline->queryPosition() : -1;
-    gint64 dur = (m_pipeline) ? m_pipeline->queryDuration() : -1;
+    gint64 pos = m_positionNs.load();
+    gint64 dur = m_durationNs.load();
 
     std::string posStr = (pos >= 0) ? formatGstTime(pos) : "0:00:00";
     std::string durStr = (dur >= 0) ? formatGstTime(dur) : "NOT_IMPLEMENTED";
@@ -516,6 +569,10 @@ int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
     }
 
     const char* trackNum = (stopped && trackUri.empty()) ? "0" : "1";
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_lastPositionReply = posStr + " / " + durStr;
+    }
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
@@ -539,7 +596,7 @@ int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
 }
 
 int DlnaHandler::onGetMediaInfo(const void* /*req*/, void** result) {
-    gint64 dur = (m_pipeline) ? m_pipeline->queryDuration() : -1;
+    gint64 dur = m_durationNs.load();
     std::string durStr = (dur >= 0) ? formatGstTime(dur) : "NOT_IMPLEMENTED";
 
     std::string currentUri;
