@@ -33,6 +33,13 @@ public:
     // Called by start() — also callable independently for testing.
     void writeScpdFiles() const;
 
+    // Service description (SCPD) documents, each action with its argument list.
+    // Controllers (Cling-based apps such as YAACC, ...) build their requests and
+    // parse the replies from these; actions declared without arguments make
+    // strict ones fail.
+    enum class Scpd { AvTransport, RenderingControl, ConnectionManager };
+    static std::string scpdXml(Scpd which);
+
     // True for interfaces that never reach a LAN: containers, VMs, VPN tunnels.
     // libupnp advertises on the first interface it finds, which on a machine
     // with Docker is docker0 (172.17.0.1), unreachable for every controller.

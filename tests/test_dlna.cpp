@@ -7,6 +7,8 @@
 #include "security/SecurityManager.h"
 #include "settings/AppSettings.h"
 #include <QCoreApplication>
+#include <QXmlStreamReader>
+#include <QSet>
 #include <QSettings>
 #include <atomic>
 #include <memory>
@@ -233,4 +235,64 @@ TEST(UpnpAdvertiserTest, VirtualInterfacesAreSkipped) {
         EXPECT_TRUE(A::isVirtualInterfaceName(n)) << n;
     for (const char* n : {"wlp2s0", "wlan0", "eth0", "enp3s0", "eno1", "end0"})
         EXPECT_FALSE(A::isVirtualInterfaceName(n)) << n;
+}
+
+// ── Service descriptions (SCPD) ───────────────────────────────────────────────
+
+namespace {
+struct ScpdInfo {
+    bool wellFormed = false;
+    QSet<QString> stateVars;
+    // action name -> argument names; related variables referenced by arguments
+    QMap<QString, QStringList> actions;
+    QSet<QString> related;
+};
+
+ScpdInfo parseScpd(const std::string& xml) {
+    ScpdInfo r;
+    QXmlStreamReader x(QByteArray::fromStdString(xml));
+    QString action, arg;
+    while (!x.atEnd()) {
+        x.readNext();
+        if (!x.isStartElement()) continue;
+        const QString n = x.name().toString();
+        if (n == "stateVariable") {
+            x.readNextStartElement();  // <name>
+            r.stateVars.insert(x.readElementText());
+        } else if (n == "action") {
+            x.readNextStartElement();
+            action = x.readElementText();
+            r.actions[action];
+        } else if (n == "argument") {
+            x.readNextStartElement();
+            r.actions[action] << x.readElementText();
+        } else if (n == "relatedStateVariable") {
+            r.related.insert(x.readElementText());
+        }
+    }
+    r.wellFormed = !x.hasError();
+    return r;
+}
+} // namespace
+
+TEST(UpnpScpdTest, EveryActionDeclaresItsArgumentsAndTheyResolve) {
+    using S = airshow::UpnpAdvertiser::Scpd;
+    for (S which : {S::AvTransport, S::RenderingControl, S::ConnectionManager}) {
+        const ScpdInfo info = parseScpd(airshow::UpnpAdvertiser::scpdXml(which));
+        ASSERT_TRUE(info.wellFormed);
+        ASSERT_FALSE(info.actions.isEmpty());
+        for (auto it = info.actions.begin(); it != info.actions.end(); ++it)
+            EXPECT_FALSE(it.value().isEmpty()) << it.key().toStdString() << " has no arguments";
+        for (const QString& v : info.related)
+            EXPECT_TRUE(info.stateVars.contains(v)) << v.toStdString() << " is not a state variable";
+    }
+}
+
+TEST(UpnpScpdTest, KeyActionArguments) {
+    const ScpdInfo avt = parseScpd(
+        airshow::UpnpAdvertiser::scpdXml(airshow::UpnpAdvertiser::Scpd::AvTransport));
+    EXPECT_EQ(avt.actions["SetAVTransportURI"],
+              (QStringList{"InstanceID", "CurrentURI", "CurrentURIMetaData"}));
+    EXPECT_EQ(avt.actions["Seek"], (QStringList{"InstanceID", "Unit", "Target"}));
+    EXPECT_TRUE(avt.actions["GetPositionInfo"].contains("RelTime"));
 }
