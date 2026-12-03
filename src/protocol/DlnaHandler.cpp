@@ -238,18 +238,18 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "GetDeviceCapabilities") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "PlayMedia", "NETWORK");
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "RecMedia", "NOT_IMPLEMENTED");
-        UpnpAddToActionResponse(doc, "GetDeviceCapabilitiesResponse",
+        UpnpAddToActionResponse(doc, "GetDeviceCapabilities",
             kAvtServiceType, "RecQualityModes", "NOT_IMPLEMENTED");
     } else if (strcmp(actionName, "GetTransportSettings") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetTransportSettingsResponse",
+        UpnpAddToActionResponse(doc, "GetTransportSettings",
             kAvtServiceType, "PlayMode", "NORMAL");
-        UpnpAddToActionResponse(doc, "GetTransportSettingsResponse",
+        UpnpAddToActionResponse(doc, "GetTransportSettings",
             kAvtServiceType, "RecQualityMode", "NOT_IMPLEMENTED");
     } else if (strcmp(actionName, "GetCurrentTransportActions") == 0) {
         TransportState state;
@@ -265,7 +265,7 @@ int DlnaHandler::handleSoapAction(const void* event) {
         }
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentTransportActionsResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentTransportActions",
             kAvtServiceType, "Actions", actions);
     // RenderingControl actions
     } else if (strcmp(actionName, "SetVolume") == 0) {
@@ -280,13 +280,13 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "ListPresets") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "ListPresetsResponse",
+        UpnpAddToActionResponse(doc, "ListPresets",
             kRcServiceType, "CurrentPresetNameList", "FactoryDefaults");
     } else if (strcmp(actionName, "SelectPreset") == 0) {
         // Accept any preset name — no-op renderer
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "SelectPresetResponse",
+        UpnpAddToActionResponse(doc, "SelectPreset",
             kRcServiceType, nullptr, nullptr);
     // ConnectionManager actions
     } else if (strcmp(actionName, "GetProtocolInfo") == 0) {
@@ -294,24 +294,24 @@ int DlnaHandler::handleSoapAction(const void* event) {
     } else if (strcmp(actionName, "GetCurrentConnectionIDs") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionIDsResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionIDs",
             kCmServiceType, "ConnectionIDs", "0");
     } else if (strcmp(actionName, "GetCurrentConnectionInfo") == 0) {
         auto** doc = reinterpret_cast<IXML_Document**>(&result);
         *doc = nullptr;
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "RcsID", "0");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "AVTransportID", "0");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "ProtocolInfo", "");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "PeerConnectionManager", "");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "PeerConnectionID", "-1");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "Direction", "Input");
-        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfoResponse",
+        UpnpAddToActionResponse(doc, "GetCurrentConnectionInfo",
             kCmServiceType, "Status", "OK");
     } else {
         // Unknown action — return 401 Invalid Action
@@ -397,7 +397,7 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetAVTransportURIResponse",
+    UpnpAddToActionResponse(doc, "SetAVTransportURI",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -420,7 +420,7 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "PlayResponse",
+    UpnpAddToActionResponse(doc, "Play",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -443,7 +443,7 @@ int DlnaHandler::onStop(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "StopResponse",
+    UpnpAddToActionResponse(doc, "Stop",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -463,7 +463,7 @@ int DlnaHandler::onPause(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "PauseResponse",
+    UpnpAddToActionResponse(doc, "Pause",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -492,7 +492,7 @@ int DlnaHandler::onSeek(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SeekResponse",
+    UpnpAddToActionResponse(doc, "Seek",
         kAvtServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -505,11 +505,11 @@ int DlnaHandler::onGetTransportInfo(const void* /*req*/, void** result) {
     }
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentTransportState", state);
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentTransportStatus", "OK");
-    UpnpAddToActionResponse(doc, "GetTransportInfoResponse",
+    UpnpAddToActionResponse(doc, "GetTransportInfo",
         kAvtServiceType, "CurrentSpeed", "1");
     return UPNP_E_SUCCESS;
 }
@@ -536,21 +536,21 @@ int DlnaHandler::onGetPositionInfo(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "Track", trackNum);
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackDuration", durStr.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackMetaData", trackMeta.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "TrackURI", trackUri.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "RelTime", posStr.c_str());
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "AbsTime", "NOT_IMPLEMENTED");
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "RelCount", "2147483647");
-    UpnpAddToActionResponse(doc, "GetPositionInfoResponse",
+    UpnpAddToActionResponse(doc, "GetPositionInfo",
         kAvtServiceType, "AbsCount", "2147483647");
     return UPNP_E_SUCCESS;
 }
@@ -571,23 +571,23 @@ int DlnaHandler::onGetMediaInfo(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NrTracks", hasUri ? "1" : "0");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "MediaDuration", durStr.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "CurrentURI", currentUri.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "CurrentURIMetaData", currentMeta.c_str());
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NextURI", "");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "NextURIMetaData", "");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "PlayMedium", "NETWORK");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "RecordMedium", "NOT_IMPLEMENTED");
-    UpnpAddToActionResponse(doc, "GetMediaInfoResponse",
+    UpnpAddToActionResponse(doc, "GetMediaInfo",
         kAvtServiceType, "WriteStatus", "NOT_IMPLEMENTED");
     return UPNP_E_SUCCESS;
 }
@@ -618,7 +618,7 @@ int DlnaHandler::onSetVolume(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetVolumeResponse",
+    UpnpAddToActionResponse(doc, "SetVolume",
         kRcServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -630,7 +630,7 @@ int DlnaHandler::onGetVolume(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetVolumeResponse",
+    UpnpAddToActionResponse(doc, "GetVolume",
         kRcServiceType, "CurrentVolume", std::to_string(upnpVol).c_str());
     return UPNP_E_SUCCESS;
 }
@@ -651,7 +651,7 @@ int DlnaHandler::onSetMute(const void* req, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "SetMuteResponse",
+    UpnpAddToActionResponse(doc, "SetMute",
         kRcServiceType, nullptr, nullptr);
     return UPNP_E_SUCCESS;
 }
@@ -661,7 +661,7 @@ int DlnaHandler::onGetMute(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetMuteResponse",
+    UpnpAddToActionResponse(doc, "GetMute",
         kRcServiceType, "CurrentMute", muted ? "1" : "0");
     return UPNP_E_SUCCESS;
 }
@@ -688,9 +688,9 @@ int DlnaHandler::onGetProtocolInfo(const void* /*req*/, void** result) {
 
     auto** doc = reinterpret_cast<IXML_Document**>(result);
     *doc = nullptr;
-    UpnpAddToActionResponse(doc, "GetProtocolInfoResponse",
+    UpnpAddToActionResponse(doc, "GetProtocolInfo",
         kCmServiceType, "Source", "");
-    UpnpAddToActionResponse(doc, "GetProtocolInfoResponse",
+    UpnpAddToActionResponse(doc, "GetProtocolInfo",
         kCmServiceType, "Sink", kSinkProtocolInfo);
     return UPNP_E_SUCCESS;
 }
