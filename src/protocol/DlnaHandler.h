@@ -3,6 +3,8 @@
 #include <QObject>
 #include <string>
 #include <mutex>
+#include <chrono>
+#include <QString>
 
 // gint64 forward: include gst types via glib primitives to avoid full GStreamer pull in header
 #include <glib.h>
@@ -44,6 +46,23 @@ public:
     // event is cast to const UpnpActionRequest* internally.
     int handleSoapAction(const void* event);
 
+    // How a SOAP action is treated by the approval policy.
+    enum class ActionKind {
+        Read,     // Get*/List*: answered for any LAN device, changes nothing
+        Start,    // SetAVTransportURI: begins a cast, needs the user's approval
+        Control   // Play/Pause/Stop/Seek/volume: only from the approved device
+    };
+    static ActionKind classifyAction(const std::string& actionName);
+
+    // Approval policy for one SOAP action from peerIp. Approval is per cast session:
+    // asked on Start, kept in memory only (never added to the trusted list, since an
+    // IP address isn't a device), bound to that IP, and dropped on Stop, after
+    // kSessionIdleTimeout without any request from it, or when the handler stops.
+    // `detail` (e.g. the media host) is shown in the prompt. Blocks while prompting.
+    bool authorizeAction(ActionKind kind, const QString& peerIp, const QString& detail = {});
+
+    static constexpr std::chrono::seconds kSessionIdleTimeout{120};
+
     // Exposed for testing: parse "H:MM:SS" or "H+:MM:SS" to GStreamer nanoseconds
     static gint64 parseTimeString(const std::string& t);
     // Exposed for testing: format nanoseconds to "H:MM:SS"
@@ -76,6 +95,12 @@ private:
     std::string       m_currentUri;
     std::string       m_currentMetadata;
     std::mutex        m_stateMutex;
+
+    // Approved cast session (see authorizeAction)
+    std::mutex        m_sessionMutex;
+    QString           m_sessionIp;
+    std::chrono::steady_clock::time_point m_sessionLastSeen;
+    bool sessionActiveFor(const QString& ip);  // m_sessionMutex held; expires stale sessions
 };
 
 } // namespace airshow

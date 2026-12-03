@@ -16,6 +16,7 @@
 // Qt
 #include <QMetaObject>
 #include <QHostAddress>
+#include <QUrl>
 
 #include <algorithm>
 #include <cstdio>
@@ -100,6 +101,10 @@ void DlnaHandler::stop() {
         }
     }, Qt::QueuedConnection);
 
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessionIp.clear();
+    }
     m_running = false;
 }
 
@@ -109,6 +114,50 @@ void DlnaHandler::setMediaPipeline(MediaPipeline* pipeline) {
 
 void DlnaHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
+}
+
+// ── Approval policy ───────────────────────────────────────────────────────────
+
+// static
+DlnaHandler::ActionKind DlnaHandler::classifyAction(const std::string& a) {
+    if (a == "SetAVTransportURI") return ActionKind::Start;
+    // Unknown actions are treated as Control: they get the stricter check.
+    if (a.rfind("Get", 0) == 0 || a == "ListPresets") return ActionKind::Read;
+    return ActionKind::Control;
+}
+
+bool DlnaHandler::sessionActiveFor(const QString& ip) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!m_sessionIp.isEmpty() && now - m_sessionLastSeen > kSessionIdleTimeout)
+        m_sessionIp.clear();
+    if (m_sessionIp.isEmpty() || m_sessionIp != ip) return false;
+    m_sessionLastSeen = now;
+    return true;
+}
+
+bool DlnaHandler::authorizeAction(ActionKind kind, const QString& peerIp, const QString& detail) {
+    if (!m_securityManager) return true;
+    if (kind == ActionKind::Read) {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        sessionActiveFor(peerIp);  // polling keeps the approved session alive
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        if (sessionActiveFor(peerIp)) return true;  // next track, pause, seek, ...
+    }
+    if (kind == ActionKind::Control) return false;  // no approved session for this device
+
+    const QString name = detail.isEmpty()
+        ? QStringLiteral("DLNA Controller")
+        : QStringLiteral("DLNA Controller (plays media from %1)").arg(detail);
+    // remember=false: an IP address is not a stable device identity.
+    if (!m_securityManager->checkConnection(name, QStringLiteral("DLNA"), peerIp, false))
+        return false;
+    std::lock_guard<std::mutex> lock(m_sessionMutex);
+    m_sessionIp = peerIp;
+    m_sessionLastSeen = std::chrono::steady_clock::now();
+    return true;
 }
 
 // ── SOAP dispatch ──────────────────────────────────────────────────────────────
@@ -136,17 +185,28 @@ int DlnaHandler::handleSoapAction(const void* event) {
             return UPNP_E_SUCCESS;
         }
 
-        // Phase 7 (SEC-01): Require SecurityManager approval for unrecognized devices.
-        // handleSoapAction runs on libupnp's thread pool — safe to use synchronous
-        // checkConnection (QSemaphore blocking, not Qt main thread).
+        // Phase 7 (SEC-01): per-session approval. Read-only queries are answered for
+        // any LAN device; starting a cast asks the user; control actions are only
+        // accepted from the device that was approved (see authorizeAction).
+        // handleSoapAction runs on libupnp's thread pool, so blocking is fine.
         if (m_securityManager && !clientAddr.isNull()) {
-            QString deviceId = clientAddr.toString();
-            bool allowed = m_securityManager->checkConnection(
-                QStringLiteral("DLNA Controller"), QStringLiteral("DLNA"), deviceId);
-            if (!allowed) {
+            const std::string action =
+                UpnpString_get_String(UpnpActionRequest_get_ActionName(req));
+            const ActionKind kind = classifyAction(action);
+            QString detail;
+            if (kind == ActionKind::Start) {
+                const std::string uri = getArgValue(
+                    UpnpActionRequest_get_ActionRequest(req), "CurrentURI");
+                detail = QUrl(QString::fromStdString(uri)).host();
+            }
+            if (!authorizeAction(kind, clientAddr.toString(), detail)) {
                 UpnpActionRequest_set_ErrCode(
                     const_cast<UpnpActionRequest*>(req), 401);
                 return UPNP_E_SUCCESS;
+            }
+            if (action == "Stop") {  // the cast is over; the next one asks again
+                std::lock_guard<std::mutex> lock(m_sessionMutex);
+                m_sessionIp.clear();
             }
         }
     }
@@ -325,6 +385,12 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
     // and prerolls (GST_STATE_PAUSED). Single-session model (D-12).
     QMetaObject::invokeMethod(this, [this, uri]() {
         if (m_pipeline) {
+            // Nothing else builds the URI pipeline for DLNA; without this setUri()
+            // warns "URI pipeline not initialized" and Play does nothing.
+            if (!m_pipeline->initUriPipeline(nullptr)) {
+                qWarning("DlnaHandler: could not create the URI pipeline for '%s'", uri.c_str());
+                return;
+            }
             m_pipeline->setUri(uri);
         }
     }, Qt::QueuedConnection);

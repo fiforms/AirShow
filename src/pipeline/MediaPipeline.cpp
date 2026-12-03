@@ -707,16 +707,19 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
             "max-size-time",    G_GUINT64_CONSTANT(0),
             nullptr);
     }
-    if (live && audioSink) {
+    if (audioSink) {
         // Keep audio clock-synced (it paces the stream) but don't let it wait for
-        // preroll: a live stream may have no audio, which would otherwise leave
-        // the pipeline stuck in PAUSED.
+        // preroll: media without an audio stream (a live stream, a still image,
+        // a silent clip) would otherwise leave the pipeline stuck in PAUSED with
+        // nothing shown, since the unlinked audio sink never prerolls.
         if (GST_IS_BIN(audioSink)) g_signal_connect(audioSink, "element-added",
             G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
                 if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "async")) {
                     g_object_set(child, "async", FALSE, nullptr);
                 }
             }), nullptr);
+        else if (g_object_class_find_property(G_OBJECT_GET_CLASS(audioSink), "async"))
+            g_object_set(audioSink, "async", FALSE, nullptr);
     }
     if (live && videoSink && uridecodebin) {
         // Pace video to the stream clock instead of showing frames as they
