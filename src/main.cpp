@@ -15,6 +15,8 @@
 #include "ui/ConnectionBridge.h"
 #include "ui/SessionHooks.h"
 #include "settings/AppSettings.h"
+#include "settings/ConfigFile.h"
+#include <cstdio>
 #include "settings/RememberedDevices.h"
 #include "ui/QuitKeys.h"
 #include "security/SecurityManager.h"
@@ -228,6 +230,7 @@ int main(int argc, char* argv[]) {
             QCoreApplication::setOrganizationName("AirShow");
             QCoreApplication::setApplicationName("AirShow");
             QCoreApplication app(argc, argv);
+            std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
             airshow::AppSettings settings;
             QTextStream out(stdout);
             QTextStream err(stderr);
@@ -247,6 +250,10 @@ int main(int argc, char* argv[]) {
     // Wayland app_id (and the .desktop file it maps to): lets compositor window
     // rules and kiosk scripts match AirShow's window.
     QGuiApplication::setDesktopFileName(QStringLiteral("airshow"));
+
+    // Before parsing, so --help shows it too
+    std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
+    airshow::ensureConfigHeader();
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("AirShow screen mirroring receiver"));
@@ -577,6 +584,7 @@ int main(int argc, char* argv[]) {
 #endif
 
     int result = app.exec();
+    airshow::ensureConfigHeader();  // QSettings drops the comment when it saves
     discovery.setWifiDirectSourceHandler(nullptr);  // the handler goes with protocolManager
     webInterface.stop();
     protocolManager.stopAll();

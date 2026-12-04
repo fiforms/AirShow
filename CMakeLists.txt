@@ -169,6 +169,7 @@ qt_add_executable(airshow
   src/protocol/StreamHandler.cpp
   ${CAST_PROTO_SRCS}
   src/settings/AppSettings.cpp
+  src/settings/ConfigFile.cpp
   src/settings/RememberedDevices.cpp
   src/security/SecurityManager.cpp
   src/discovery/ServiceAdvertiser.cpp
