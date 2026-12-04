@@ -14,7 +14,7 @@ Using config from /home/you/.config/AirShow/AirShow.conf
 
 The file is created on first run. Options are grouped in `[sections]`, as `key=value`. Missing keys use the default. Command-line switches (`airshow --help`) override the matching setting for one run.
 
-AirShow rewrites the file when it saves something (for example a remembered device), which discards any comments of your own; only the header comment at the top is put back.
+AirShow rewrites the file when it saves something (for example a remembered device), which discards any comments of your own; only the header comment at the top is put back (so edit the file while AirShow is not running).
 
 ## `[receiver]`
 

@@ -2,7 +2,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QFileSystemWatcher>
 #include <QSettings>
+#include <QTimer>
 
 namespace airshow {
 
@@ -39,6 +41,30 @@ void ensureConfigHeader() {
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
     f.write(header);
     f.write(body);
+}
+
+void keepConfigHeader(QObject* parent) {
+    ensureConfigHeader();
+    const QString path = configLocation();
+    if (!QFileInfo(path).isFile()) return;
+    // QSettings saves by replacing the file, which ends a watch on the file
+    // itself, so watch the directory as well and re-arm after every change.
+    auto* watcher = new QFileSystemWatcher(parent);
+    auto* timer = new QTimer(watcher);
+    timer->setSingleShot(true);
+    timer->setInterval(200);  // let a burst of saves finish
+    const auto arm = [watcher, path] {
+        if (!watcher->files().contains(path)) watcher->addPath(path);
+    };
+    QObject::connect(timer, &QTimer::timeout, watcher, [arm] {
+        ensureConfigHeader();
+        arm();
+    });
+    const QString dir = QFileInfo(path).absolutePath();
+    watcher->addPath(dir);
+    arm();
+    QObject::connect(watcher, &QFileSystemWatcher::fileChanged, timer, qOverload<>(&QTimer::start));
+    QObject::connect(watcher, &QFileSystemWatcher::directoryChanged, timer, qOverload<>(&QTimer::start));
 }
 
 }  // namespace airshow

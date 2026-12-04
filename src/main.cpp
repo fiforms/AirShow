@@ -253,7 +253,7 @@ int main(int argc, char* argv[]) {
 
     // Before parsing, so --help shows it too
     std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
-    airshow::ensureConfigHeader();
+    airshow::ensureConfigHeader();  // --help doesn't reach the event loop
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("AirShow screen mirroring receiver"));
@@ -334,6 +334,7 @@ int main(int argc, char* argv[]) {
     quitOnSignals(app);
 #endif
 
+    airshow::keepConfigHeader(&app);
     airshow::AppSettings settings;
 
     // Phase 7: SecurityManager — must outlive all protocol handlers.
@@ -584,11 +585,11 @@ int main(int argc, char* argv[]) {
 #endif
 
     int result = app.exec();
-    airshow::ensureConfigHeader();  // QSettings drops the comment when it saves
     discovery.setWifiDirectSourceHandler(nullptr);  // the handler goes with protocolManager
     webInterface.stop();
     protocolManager.stopAll();
     discovery.stop();
     upnpAdvertiser.stop();
+    airshow::ensureConfigHeader();  // after the last save: QSettings drops comments
     return result;
 }
