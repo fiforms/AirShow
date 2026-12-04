@@ -14,6 +14,7 @@ A free, open-source, cross-platform screen mirroring receiver. Turn any computer
 | **Google Cast** | Chrome browser (desktop) | Implemented (Cast Streaming receiver), needs device testing |
 | **Miracast** | Windows 10/11, Android (Samsung Smart View / DeX and other Wi-Fi Direct sources) | Working on Linux receivers (tested with Windows 11, and a Samsung Galaxy S23 Ultra to a Raspberry Pi 4); see [Miracast discovery](#miracast-discovery-linux) and [Android](#android-wi-fi-direct) |
 | **DLNA** | Any DLNA controller app | Working (needs device testing) |
+| **SRT stream** | OBS, ffmpeg, vMix, hardware encoders, or any SRT server | Working, off until configured; see [SRT streams](#srt-streams) |
 
 ## Features
 
@@ -102,6 +103,48 @@ maxResolution=1080
 
 **What others can do.** Like with a TV, anyone in Wi-Fi range can start a Wi-Fi Direct connection to the receiver; whether mirroring starts is then up to the approval prompt (or PIN). The Wi-Fi Direct link only reaches this computer, not your network. One phone can be connected at a time.
 
+### SRT streams
+
+AirShow can show a live video stream the way it shows a mirrored screen: it either **listens** for a sender to connect, or **connects out** to a stream server. It is off until you set it up in the settings file (`~/.config/AirShow/AirShow.conf`; there is no settings screen for it). The stream is MPEG-TS over SRT, as OBS, ffmpeg and most encoders send it. H.264, HEVC and MPEG-2 video with AAC or MP2 audio play; decodebin picks the decoder.
+
+To listen on UDP port 9000:
+
+```ini
+[stream]
+srtListenPort=9000
+srtPassphrase=a passphrase of 10 to 79 characters
+```
+
+then send to it, for example:
+
+```bash
+ffmpeg -re -i video.mp4 -c copy -f mpegts \
+  "srt://RECEIVER:9000?mode=caller&passphrase=a%20passphrase%20of%2010%20to%2079%20characters&pbkeylen=16"
+```
+
+To connect to a server instead (`srtListenPort` takes priority if both are set):
+
+```ini
+[stream]
+srtUrl=srt://encoder.example.com:9000
+srtPassphrase=a passphrase of 10 to 79 characters
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `srtListenPort` | `0` (off) | UDP port to listen on |
+| `srtUrl` | empty | `srt://host:port` to connect to |
+| `srtPassphrase` | empty | Enables SRT encryption; 10 to 79 characters. The sender needs the same one |
+| `srtKeyLength` | `16` | AES key size in bytes: `16` (AES-128), `24` or `32`. Must match the sender |
+| `srtStreamId` | empty | A listener accepts only senders using this stream id; a caller sends it |
+| `srtLatency` | `200` | Milliseconds SRT may spend recovering lost packets. Raise it for a lossy link |
+
+**Who can send.** SRT has no pairing and enabling the receiver is your consent, so there is no approval prompt. With no passphrase, a listener takes only senders on the local network and the stream is unencrypted (AirShow logs a warning). With a passphrase it takes senders from anywhere, since the passphrase is the credential: this is what makes a stream over the internet possible, so open the UDP port in your router only with one set.
+
+**One at a time.** One stream is shown at a time, and a stream never takes over while another protocol is mirroring. When a stream ends, a listener waits for the next sender and a caller tries again every five seconds. The HUD shows the sender's address (or the server's) and "SRT".
+
+RIST is not supported yet: GStreamer's RIST plugin has no encryption.
+
 ## Build from source
 
 ### Linux (Ubuntu/Debian)
@@ -184,6 +227,7 @@ src/
     DlnaHandler.h              # DLNA DMR via libupnp
     CastHandler.h              # Google Cast via CASTV2 protobuf (TLS on port 8009)
     MiracastHandler.h          # Miracast over Infrastructure (MS-MICE)
+    StreamHandler.h            # SRT stream receiver (listen or poll)
   discovery/                  # mDNS/SSDP service advertisement
     DiscoveryManager.h         # Advertises all protocols
     WifiDirectBeacon.h         # Wi-Fi Direct discovery for Windows Win+K (Linux, via wpa_supplicant)
@@ -258,6 +302,7 @@ ctest -R test_airplay
 ctest -R test_dlna
 ctest -R test_cast
 ctest -R test_miracast
+ctest -R test_stream
 ctest -R test_security
 ```
 

@@ -60,6 +60,40 @@ QString AppSettings::miracastMaxResolution() const {
 }
 
 // ---------------------------------------------------------------------------
+// Network stream receiver (SRT)
+// ---------------------------------------------------------------------------
+
+int AppSettings::srtListenPort() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtListenPort"), 0).toInt();
+}
+
+QString AppSettings::srtUrl() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtUrl")).toString().trimmed();
+}
+
+QString AppSettings::srtPassphrase() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtPassphrase")).toString();
+}
+
+int AppSettings::srtKeyLength() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtKeyLength"), 16).toInt();
+}
+
+QString AppSettings::srtStreamId() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtStreamId")).toString();
+}
+
+int AppSettings::srtLatency() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtLatency"), 200).toInt();
+}
+
+// ---------------------------------------------------------------------------
 // Security settings (Phase 7 / D-11)
 // ---------------------------------------------------------------------------
 

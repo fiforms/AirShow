@@ -249,6 +249,23 @@ target_link_libraries(test_stream PRIVATE
 )
 gtest_discover_tests(test_stream TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
 
+add_executable(test_stream_handler
+  test_stream_handler.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/StreamHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
+  ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
+  ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
+)
+target_include_directories(test_stream_handler PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_stream_handler PRIVATE
+  GTest::gtest_main
+  Qt6::Core Qt6::Gui Qt6::Network
+  PkgConfig::GST
+  OpenSSL::SSL OpenSSL::Crypto
+)
+gtest_discover_tests(test_stream_handler TEST_SUFFIX "" PROPERTIES TIMEOUT 90)
+
 # Phase 09 Plan 01 — AirShow protocol handler unit tests (RECV-01, RECV-03)
 add_executable(test_airshow
   test_airshow.cpp

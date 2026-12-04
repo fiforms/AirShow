@@ -27,6 +27,7 @@
 #include "protocol/MiracastHandler.h"
 #include "discovery/WifiDirectBeacon.h"
 #include "protocol/AirShowHandler.h"
+#include "protocol/StreamHandler.h"
 #include "protocol/ProtocolManager.h"
 #include "web/WebInterface.h"
 
@@ -518,6 +519,13 @@ int main(int argc, char* argv[]) {
         airshowHandler->setSecurityManager(&securityManager);
         protocolManager.addHandler(std::move(airshowHandler));
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
+    }
+
+    // Network video stream receiver (SRT): off unless [stream] is set in the settings
+    {
+        auto streamHandler = std::make_unique<airshow::StreamHandler>(window.connectionBridge());
+        streamHandler->setConfig(airshow::StreamHandler::configFrom(settings));
+        protocolManager.addHandler(std::move(streamHandler));
     }
 
     // Start DLNA advertisement now that DlnaHandler is wired via setDlnaHandler (D-02)

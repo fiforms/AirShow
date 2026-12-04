@@ -152,6 +152,7 @@ qt_add_executable(airshow
   src/cast/CastStreamingReceiver.cpp
   src/protocol/MiracastHandler.cpp
   src/protocol/AirShowHandler.cpp
+  src/protocol/StreamHandler.cpp
   ${CAST_PROTO_SRCS}
   src/settings/AppSettings.cpp
   src/settings/RememberedDevices.cpp

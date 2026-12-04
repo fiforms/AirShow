@@ -48,6 +48,34 @@ public:
     // Key: "miracast/maxResolution"
     QString miracastMaxResolution() const;
 
+    // --- Network stream receiver (SRT) --------------------------------------
+    // Off by default; set in the settings file under [stream]. With neither
+    // srtListenPort nor srtUrl set, no stream receiver runs.
+
+    // Wait for a sender (OBS, ffmpeg, an encoder...) to connect to this UDP port.
+    // 0 = don't listen. Key: "stream/srtListenPort"
+    int srtListenPort() const;
+
+    // Connect out to a stream server instead: "srt://host:port". Ignored if
+    // srtListenPort is set. Key: "stream/srtUrl"
+    QString srtUrl() const;
+
+    // SRT encryption passphrase, 10-79 characters; empty = unencrypted.
+    // Key: "stream/srtPassphrase"
+    QString srtPassphrase() const;
+
+    // AES key length in bytes: 16 (AES-128, default), 24 or 32. Must match the
+    // sender. Key: "stream/srtKeyLength"
+    int srtKeyLength() const;
+
+    // SRT stream id (access control): a listener accepts only senders using
+    // this id (empty = any); a caller sends it. Key: "stream/srtStreamId"
+    QString srtStreamId() const;
+
+    // Receive latency in ms: how long lost packets can be recovered. Default 200.
+    // Key: "stream/srtLatency"
+    int srtLatency() const;
+
     // --- Security settings (Phase 7 / D-11) ------------------------------
 
     // Whether incoming connections require explicit user approval (default: true).
