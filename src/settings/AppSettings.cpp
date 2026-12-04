@@ -93,6 +93,37 @@ int AppSettings::srtLatency() const {
     return s.value(QStringLiteral("stream/srtLatency"), 200).toInt();
 }
 
+int AppSettings::ristListenPort() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristListenPort"), 0).toInt();
+}
+
+QString AppSettings::ristUrl() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristUrl")).toString().trimmed();
+}
+
+QString AppSettings::ristProfile() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristProfile"), QStringLiteral("main"))
+        .toString().trimmed().toLower();
+}
+
+QString AppSettings::ristSecret() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristSecret")).toString();
+}
+
+int AppSettings::ristAesType() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristAesType"), 128).toInt();
+}
+
+int AppSettings::ristLatency() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristLatency"), 1000).toInt();
+}
+
 // ---------------------------------------------------------------------------
 // Security settings (Phase 7 / D-11)
 // ---------------------------------------------------------------------------

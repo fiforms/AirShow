@@ -14,7 +14,7 @@ A free, open-source, cross-platform screen mirroring receiver. Turn any computer
 | **Google Cast** | Chrome browser (desktop) | Implemented (Cast Streaming receiver), needs device testing |
 | **Miracast** | Windows 10/11, Android (Samsung Smart View / DeX and other Wi-Fi Direct sources) | Working on Linux receivers (tested with Windows 11, and a Samsung Galaxy S23 Ultra to a Raspberry Pi 4); see [Miracast discovery](#miracast-discovery-linux) and [Android](#android-wi-fi-direct) |
 | **DLNA** | Any DLNA controller app | Working (needs device testing) |
-| **SRT stream** | OBS, ffmpeg, vMix, hardware encoders, or any SRT server | Working, off until configured; see [SRT streams](#srt-streams) |
+| **SRT / RIST stream** | OBS, ffmpeg, vMix, hardware encoders, or any SRT or RIST server | Working, off until configured; see [SRT and RIST streams](#srt-and-rist-streams) |
 
 ## Features
 
@@ -103,9 +103,9 @@ maxResolution=1080
 
 **What others can do.** Like with a TV, anyone in Wi-Fi range can start a Wi-Fi Direct connection to the receiver; whether mirroring starts is then up to the approval prompt (or PIN). The Wi-Fi Direct link only reaches this computer, not your network. One phone can be connected at a time.
 
-### SRT streams
+### SRT and RIST streams
 
-AirShow can show a live video stream the way it shows a mirrored screen: it either **listens** for a sender to connect, or **connects out** to a stream server. It is off until you set it up in the settings file (`~/.config/AirShow/AirShow.conf`; there is no settings screen for it). The stream is MPEG-TS over SRT, as OBS, ffmpeg and most encoders send it. H.264, HEVC and MPEG-2 video with AAC or MP2 audio play; decodebin picks the decoder.
+AirShow can show a live SRT or RIST video stream the way it shows a mirrored screen: it either **listens** for a sender to connect, or **connects out** to a stream server. It is off until you set it up in the settings file (`~/.config/AirShow/AirShow.conf`; there is no settings screen for it). The stream is MPEG-TS over SRT, as OBS, ffmpeg and most encoders send it. H.264, HEVC and MPEG-2 video with AAC or MP2 audio play; decodebin picks the decoder.
 
 To listen on UDP port 9000:
 
@@ -143,7 +143,32 @@ srtPassphrase=a passphrase of 10 to 79 characters
 
 **One at a time.** One stream is shown at a time, and a stream never takes over while another protocol is mirroring. When a stream ends, a listener waits for the next sender and a caller tries again every five seconds. The HUD shows the sender's address (or the server's) and "SRT".
 
-RIST is not supported yet: GStreamer's RIST plugin has no encryption.
+#### RIST
+
+RIST uses the same idea with its own keys. It needs a build with [librist](https://code.videolan.org/rist/librist) (the Debian package has it; `airshow` says so in its log if yours doesn't), because GStreamer's own RIST plugin has no encryption. librist does the receiving, loss recovery and decryption (pre-shared-key AES-128 or AES-256). If SRT is also configured, SRT is used.
+
+```ini
+[stream]
+ristListenPort=9000
+ristSecret=a secret of 10 to 78 characters
+ristAesType=128
+```
+
+```bash
+ffmpeg -re -i video.mp4 -c copy -f mpegts -rist_profile main -encryption 128 \
+  -secret "a secret of 10 to 78 characters" "rist://RECEIVER:9000"
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `ristListenPort` | `0` (off) | UDP port to listen on |
+| `ristUrl` | empty | `rist://host:port` to connect to (ignored if `ristListenPort` is set) |
+| `ristProfile` | `main` | `main` (TR-06-2) or `simple` (TR-06-1). Senders that only speak Simple Profile need `simple`; it has no encryption, so it can't be combined with `ristSecret`. A Main Profile receiver does not receive Simple Profile senders |
+| `ristSecret` | empty | Pre-shared key; 10 to 78 characters. The sender needs the same one |
+| `ristAesType` | `128` | `128` or `256`. Must match the sender |
+| `ristLatency` | `1000` | Recovery buffer in ms: how long lost packets can be recovered. This is the main part of the delay you will see; lower it (300 on a good network) for a faster picture |
+
+The rules for who can send, one stream at a time, and starting over are the same as for SRT, with the secret in place of the passphrase. A RIST stream that goes quiet is dropped after about 1.5 seconds plus the latency (librist itself only notices after several seconds). DTLS and bonding are not supported.
 
 ## Build from source
 

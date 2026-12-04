@@ -20,9 +20,11 @@ that branch (Miracast code is untouched).
 
 ## SRT / stream receiver follow-ups
 
-- RIST with encryption (PSK AES-128/256) via librist feeding an `appsrc`; GStreamer's `ristsrc`
-  has no encryption. Keep librist an optional dependency.
-- Windows: open the SRT listen UDP port in the firewall helper
+- RIST: Windows/macOS builds need librist (it is optional: without it the RIST receiver reports
+  that it is unavailable). Check the CI images and bundles; Debian needs `librist-dev` to build.
+- RIST: DTLS (the other Main Profile encryption) is not supported by librist or AirShow; bonding is
+  not wired up.
+- Windows: open the SRT and RIST listen UDP ports in the firewall helper
   ([src/platform/WindowsFirewall.cpp](src/platform/WindowsFirewall.cpp)); check the GStreamer
   bundles for Windows/macOS include the `srt` plugin.
 - Debian package: `gstreamer1.0-plugins-bad` (has `srtsrc`) is already a dependency; confirm the

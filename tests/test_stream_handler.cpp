@@ -12,6 +12,7 @@
 #include "pipeline/MediaPipeline.h"
 #include "protocol/StreamHandler.h"
 #include "stream_test_support.h"
+#include "rist_test_support.h"
 #include "ui/ConnectionBridge.h"
 
 using namespace airshow;
@@ -58,8 +59,8 @@ struct Fixture {
 
 StreamHandler::Config listening(int port) {
     StreamHandler::Config c;
-    c.listenPort = port;
-    c.latencyMs  = 80;
+    c.srtListenPort = port;
+    c.srtLatencyMs  = 80;
     return c;
 }
 } // namespace
@@ -68,7 +69,7 @@ StreamHandler::Config listening(int port) {
 
 TEST(StreamHandlerTest, ConformsToInterface) {
     Fixture f;
-    EXPECT_EQ(f.handler.name(), "srt");
+    EXPECT_EQ(f.handler.name(), "stream");
     EXPECT_FALSE(f.handler.isRunning());
 }
 
@@ -85,27 +86,27 @@ TEST(StreamHandlerTest, ValidatesConfig) {
 
     c = listening(9000);
     EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
-    c.listenPort = 70000;
+    c.srtListenPort = 70000;
     EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
 
     c = {};
-    c.url = "srt://studio.example.com:9000";
+    c.srtUrl = "srt://studio.example.com:9000";
     EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
     for (const char* bad : {"studio.example.com:9000", "http://host:9000", "srt://host",
                             "srt://:9000", "rist://host:9000"}) {
-        c.url = bad;
+        c.srtUrl = bad;
         EXPECT_FALSE(StreamHandler::validate(c).isEmpty()) << bad;
     }
 
     c = listening(9000);
-    c.passphrase = "too short";
+    c.srtPassphrase = "too short";
     EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
-    c.passphrase = "long enough passphrase";
+    c.srtPassphrase = "long enough passphrase";
     EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
-    c.keyLength = 20;
+    c.srtKeyLength = 20;
     EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
     for (int ok : {16, 24, 32}) {
-        c.keyLength = ok;
+        c.srtKeyLength = ok;
         EXPECT_TRUE(StreamHandler::validate(c).isEmpty()) << ok;
     }
 }
@@ -113,7 +114,7 @@ TEST(StreamHandlerTest, ValidatesConfig) {
 TEST(StreamHandlerTest, InvalidConfigDoesNotStart) {
     Fixture f;
     auto c = listening(9000);
-    c.passphrase = "short";
+    c.srtPassphrase = "short";
     f.handler.setConfig(c);
     EXPECT_FALSE(f.handler.start());
     EXPECT_FALSE(f.handler.isRunning());
@@ -176,8 +177,8 @@ TEST(StreamHandlerTest, EncryptedListener) {
     Fixture f;
     const int port = freePort();
     auto c = listening(port);
-    c.passphrase = "correct horse battery";
-    c.keyLength = 32;
+    c.srtPassphrase = "correct horse battery";
+    c.srtKeyLength = 32;
     f.handler.setConfig(c);
     ASSERT_TRUE(f.handler.start());
 
@@ -197,7 +198,7 @@ TEST(StreamHandlerTest, StreamIdIsRequiredWhenConfigured) {
     Fixture f;
     const int port = freePort();
     auto c = listening(port);
-    c.streamId = "lobby-screen";
+    c.srtStreamId = "lobby-screen";
     f.handler.setConfig(c);
     ASSERT_TRUE(f.handler.start());
 
@@ -234,9 +235,9 @@ TEST(StreamHandlerTest, CallerModeConnectsAndKeepsRetrying) {
     Fixture f;
     const int port = freePort();
     StreamHandler::Config c;
-    c.url = QString("srt://127.0.0.1:%1").arg(port);
-    c.latencyMs = 80;
-    c.passphrase = "correct horse battery";
+    c.srtUrl = QString("srt://127.0.0.1:%1").arg(port);
+    c.srtLatencyMs = 80;
+    c.srtPassphrase = "correct horse battery";
     f.handler.setConfig(c);
     ASSERT_TRUE(f.handler.start());   // nobody is serving yet
 
@@ -261,3 +262,178 @@ TEST(StreamHandlerTest, StopWithoutSenderIsClean) {
     EXPECT_FALSE(f.handler.isRunning());
     EXPECT_FALSE(f.bridge.isConnected());
 }
+
+// ── RIST ─────────────────────────────────────────────────────────────────────
+
+TEST(StreamHandlerRistTest, ValidatesConfig) {
+    StreamHandler::Config c;
+    c.ristListenPort = 9000;
+    EXPECT_EQ(c.protocol(), StreamHandler::Protocol::Rist);
+    EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
+
+    c.ristListenPort = 70000;
+    EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
+
+    c = {};
+    c.ristUrl = "rist://studio.example.com:9000";
+    EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
+    for (const char* bad : {"studio.example.com:9000", "srt://host:9000", "rist://host",
+                            "rist://:9000"}) {
+        c.ristUrl = bad;
+        EXPECT_FALSE(StreamHandler::validate(c).isEmpty()) << bad;
+    }
+
+    c = {};
+    c.ristListenPort = 9000;
+    c.ristSecret = "too short";
+    EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
+    c.ristSecret = "long enough secret";
+    EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
+    c.ristAesType = 192;
+    EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
+    c.ristAesType = 256;
+    EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
+    c.ristProfile = "bogus";
+    EXPECT_FALSE(StreamHandler::validate(c).isEmpty());
+    c.ristProfile = "simple";
+    EXPECT_FALSE(StreamHandler::validate(c).isEmpty()) << "Simple Profile has no encryption";
+    c.ristSecret.clear();
+    EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
+}
+
+TEST(StreamHandlerRistTest, SrtWinsWhenBothAreConfigured) {
+    StreamHandler::Config c;
+    c.srtListenPort = 9000;
+    c.ristListenPort = 9100;
+    EXPECT_EQ(c.protocol(), StreamHandler::Protocol::Srt);
+    c.srtListenPort = 0;
+    EXPECT_EQ(c.protocol(), StreamHandler::Protocol::Rist);
+}
+
+#ifdef AIRSHOW_HAVE_RIST
+using namespace ristest;
+
+namespace {
+StreamHandler::Config ristListening(int port) {
+    StreamHandler::Config c;
+    c.ristListenPort = port;
+    c.ristLatencyMs = 200;
+    return c;
+}
+} // namespace
+
+TEST(StreamHandlerRistTest, ListenerShowsSenderOnHud) {
+    NEED_ENCODER_PLUGINS();
+    Fixture f;
+    const int port = freePort();
+    f.handler.setConfig(ristListening(port));
+    ASSERT_TRUE(f.handler.start());
+    EXPECT_TRUE(f.handler.isRunning());
+
+    RistSender tx(true, port);
+    ASSERT_TRUE(tx.ok());
+    TsSource video(tx);
+    video.start();
+    ASSERT_TRUE(waitUntil([&] { return f.bridge.isConnected(); })) << "stream never shown";
+    EXPECT_EQ(f.bridge.protocol(), "RIST");
+    EXPECT_EQ(f.bridge.deviceName(), "127.0.0.1");
+    EXPECT_GT(f.pipeline.streamFramesDecoded(), 0u);
+
+    video.stop();
+    tx.destroy();
+    // librist itself takes 5+ s to call the sender gone; the stall watchdog is faster
+    EXPECT_TRUE(waitUntil([&] { return !f.bridge.isConnected(); }, 4500))
+        << "HUD still showing a frozen picture";
+    f.handler.stop();
+}
+
+TEST(StreamHandlerRistTest, EncryptedListener) {
+    NEED_ENCODER_PLUGINS();
+    for (int aes : {128, 256}) {
+        Fixture f;
+        const int port = freePort();
+        auto c = ristListening(port);
+        c.ristSecret = "correct horse battery";
+        c.ristAesType = aes;
+        f.handler.setConfig(c);
+        ASSERT_TRUE(f.handler.start());
+
+        {
+            RistSender wrong(true, port, "not the right secret", aes);
+            TsSource video(wrong);
+            video.start();
+            EXPECT_FALSE(waitUntil([&] { return f.bridge.isConnected(); }, 3000))
+                << "AES-" << aes << ": picture shown with the wrong secret";
+        }
+        // A new sender with the right secret: the receiver starts over and takes it
+        RistSender right(true, port, "correct horse battery", aes);
+        TsSource video(right);
+        video.start();
+        EXPECT_TRUE(waitUntil([&] { return f.bridge.isConnected(); }, 20000))
+            << "AES-" << aes << " stream not shown";
+        f.handler.stop();
+    }
+}
+
+TEST(StreamHandlerRistTest, ListenerTakesTheNextSenderAfterOneLeaves) {
+    NEED_ENCODER_PLUGINS();
+    Fixture f;
+    const int port = freePort();
+    f.handler.setConfig(ristListening(port));
+    ASSERT_TRUE(f.handler.start());
+    {
+        RistSender first(true, port);
+        TsSource video(first);
+        video.start();
+        ASSERT_TRUE(waitUntil([&] { return f.bridge.isConnected(); }));
+    }
+    ASSERT_TRUE(waitUntil([&] { return !f.bridge.isConnected(); }, 20000));
+
+    RistSender second(true, port);
+    TsSource video(second);
+    video.start();
+    EXPECT_TRUE(waitUntil([&] { return f.bridge.isConnected(); }, 20000))
+        << "receiver did not start over for a new sender";
+    f.handler.stop();
+    EXPECT_FALSE(f.bridge.isConnected());
+}
+
+TEST(StreamHandlerRistTest, CallerModeConnectsAndKeepsRetrying) {
+    NEED_ENCODER_PLUGINS();
+    Fixture f;
+    const int port = freePort();
+    StreamHandler::Config c;
+    c.ristUrl = QString("rist://127.0.0.1:%1").arg(port);
+    c.ristSecret = "correct horse battery";
+    c.ristLatencyMs = 200;
+    f.handler.setConfig(c);
+    ASSERT_TRUE(f.handler.start());   // nobody is serving yet
+    EXPECT_FALSE(waitUntil([&] { return f.bridge.isConnected(); }, 1500));
+
+    RistSender server(false, port, "correct horse battery");
+    ASSERT_TRUE(server.ok());
+    TsSource video(server);
+    video.start();
+    ASSERT_TRUE(waitUntil([&] { return f.bridge.isConnected(); }, 30000))
+        << "caller did not connect to the server";
+    EXPECT_EQ(f.bridge.protocol(), "RIST");
+    f.handler.stop();
+}
+
+TEST(StreamHandlerRistTest, DoesNotTakeTheScreenFromAnotherProtocol) {
+    NEED_ENCODER_PLUGINS();
+    Fixture f;
+    const int port = freePort();
+    f.handler.setConfig(ristListening(port));
+    ASSERT_TRUE(f.handler.start());
+    f.bridge.setConnected(true, "Living Room iPad", "AirPlay");
+
+    RistSender tx(true, port);
+    TsSource video(tx);
+    video.start();
+    EXPECT_FALSE(waitUntil([&] { return f.bridge.protocol() == "RIST"; }, 4000));
+    EXPECT_EQ(f.bridge.protocol(), "AirPlay");
+    f.handler.stop();
+    EXPECT_TRUE(f.bridge.isConnected());
+}
+#endif  // AIRSHOW_HAVE_RIST

@@ -76,6 +76,24 @@ public:
     // Key: "stream/srtLatency"
     int srtLatency() const;
 
+    // RIST (needs a build with librist; encryption is pre-shared-key AES).
+    // One stream at a time: if SRT is also configured, SRT is used.
+    // Listen on this UDP port; 0 = don't. Key: "stream/ristListenPort"
+    int ristListenPort() const;
+    // Or connect to "rist://host:port". Ignored if ristListenPort is set.
+    // Key: "stream/ristUrl"
+    QString ristUrl() const;
+    // "main" (default, TR-06-2: encryption) or "simple" (TR-06-1: needed for senders
+    // that only speak Simple Profile; no encryption). Key: "stream/ristProfile"
+    QString ristProfile() const;
+    // Pre-shared key passphrase, 10-78 characters; empty = unencrypted.
+    // Key: "stream/ristSecret"
+    QString ristSecret() const;
+    // 128 (default) or 256. Must match the sender. Key: "stream/ristAesType"
+    int ristAesType() const;
+    // Recovery buffer in ms (librist's default is 1000). Key: "stream/ristLatency"
+    int ristLatency() const;
+
     // --- Security settings (Phase 7 / D-11) ------------------------------
 
     // Whether incoming connections require explicit user approval (default: true).
