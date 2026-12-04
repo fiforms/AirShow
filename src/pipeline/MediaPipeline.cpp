@@ -355,7 +355,20 @@ void MediaPipeline::stop() {
 
 void MediaPipeline::setVideoFrameCallback(VideoFrameCallback cb)
 {
+    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
     m_videoFrameCallback = std::move(cb);
+}
+
+void MediaPipeline::expectVideoOutput()
+{
+    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
+    m_videoOutputExpected = true;
+}
+
+MediaPipeline::VideoFrameCallback MediaPipeline::videoFrameCallback() const
+{
+    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
+    return m_videoFrameCallback;
 }
 
 // Static appsink new-sample callback — runs on GStreamer's streaming thread.
@@ -364,10 +377,13 @@ void MediaPipeline::setVideoFrameCallback(VideoFrameCallback cb)
 GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userData)
 {
     auto* self = static_cast<MediaPipeline*>(userData);
-    if (!self->m_videoFrameCallback) return GST_FLOW_OK;
-
     GstSample* sample = gst_app_sink_pull_sample(sink);
     if (!sample) return GST_FLOW_ERROR;
+    const VideoFrameCallback frameCallback = self->videoFrameCallback();
+    if (!frameCallback) {   // window not up yet: nothing to show the frame on
+        gst_sample_unref(sample);
+        return GST_FLOW_OK;
+    }
 
     GstBuffer* buf  = gst_sample_get_buffer(sample);
     GstCaps*   caps = gst_sample_get_caps(sample);
@@ -387,7 +403,7 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
             QImage copy = frame.copy();  // Deep copy before unmapping GstBuffer.
 
             gst_video_frame_unmap(&vframe);
-            self->m_videoFrameCallback(std::move(copy));
+            frameCallback(std::move(copy));
 
             // Diagnostics: frame size and the rate frames actually reach the screen.
             static std::atomic<int>     shown{0};
@@ -413,7 +429,12 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
 
 GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime)
 {
-    if (!m_videoFrameCallback) {
+    bool haveOutput;
+    {
+        std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
+        haveOutput = m_videoFrameCallback || m_videoOutputExpected;
+    }
+    if (!haveOutput) {
         // Headless (tests): same timing behaviour as the appsink below
         GstElement* fake = gst_element_factory_make("fakesink", name);
         if (fake && realtime) {

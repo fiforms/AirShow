@@ -385,6 +385,9 @@ int main(int argc, char* argv[]) {
 
     airshow::MediaPipeline pipeline;
     airshow::ReceiverWindow window(pipeline, settings);
+    // ReceiverWindow sets the video callback after the scene graph is up, later than
+    // a stream listener builds its pipeline
+    pipeline.expectVideoOutput();
 
     // Pre-register the QML video item slot.
     // ReceiverWindow::load() calls pipeline.setQmlVideoItem(videoItem) again with

@@ -65,6 +65,12 @@ public:
     using VideoFrameCallback = std::function<void(QImage)>;
     void setVideoFrameCallback(VideoFrameCallback cb);
 
+    // Promise that setVideoFrameCallback() will be called once the window is up.
+    // Pipelines built before then (a stream listener starts at launch, the window's
+    // scene graph is ready later) get the real video sink instead of a fakesink
+    // that would throw every frame away. Call at startup in the app, never in tests.
+    void expectVideoOutput();
+
     // Accessors for protocol handlers to push encoded buffers into the pipeline.
     // Valid after initAppsrcPipeline() returns true; null otherwise.
     GstElement* videoAppsrc() const { return m_videoAppsrc; }
@@ -255,6 +261,10 @@ private:
     GstElement* createVideoSink(const char* name, bool realtime);
 
     VideoFrameCallback m_videoFrameCallback;
+    bool               m_videoOutputExpected = false;
+    // The callback is set from the GUI thread and read on streaming threads
+    mutable std::mutex m_videoCallbackMutex;
+    VideoFrameCallback videoFrameCallback() const;
 };
 
 } // namespace airshow
