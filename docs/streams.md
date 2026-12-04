@@ -2,11 +2,11 @@
 
 AirShow can show a live SRT or RIST video stream the way it shows a mirrored screen: it either **listens** for a sender to connect, or **connects out** to a stream server. It is off until you set it up in the settings file (see [Configuration](configuration.md) for where it is). The stream is MPEG-TS over SRT, as OBS, ffmpeg and most encoders send it. H.264, HEVC and MPEG-2 video with AAC or MP2 audio play; decodebin picks the decoder.
 
-To listen on UDP port 9000:
+To listen on UDP port 7002:
 
 ```ini
 [stream]
-srtListenPort=9000
+srtListenPort=7002
 srtPassphrase=a passphrase of 10 to 79 characters
 ```
 
@@ -14,14 +14,14 @@ then send to it, for example:
 
 ```bash
 ffmpeg -re -i video.mp4 -c copy -f mpegts \
-  "srt://RECEIVER:9000?mode=caller&passphrase=a%20passphrase%20of%2010%20to%2079%20characters&pbkeylen=16"
+  "srt://RECEIVER:7002?mode=caller&passphrase=a%20passphrase%20of%2010%20to%2079%20characters&pbkeylen=16"
 ```
 
 To connect to a server instead (`srtListenPort` takes priority if both are set):
 
 ```ini
 [stream]
-srtUrl=srt://encoder.example.com:9000
+srtUrl=srt://encoder.example.com:7002
 srtPassphrase=a passphrase of 10 to 79 characters
 ```
 
@@ -44,14 +44,14 @@ RIST uses the same idea with its own keys. It needs a build with [librist](https
 
 ```ini
 [stream]
-ristListenPort=9000
+ristListenPort=5000
 ristSecret=a secret of 10 to 78 characters
 ristAesType=128
 ```
 
 ```bash
 ffmpeg -re -i video.mp4 -c copy -f mpegts -rist_profile main -encryption 128 \
-  -secret "a secret of 10 to 78 characters" "rist://RECEIVER:9000"
+  -secret "a secret of 10 to 78 characters" "rist://RECEIVER:5000"
 ```
 
 | Key | Default | Meaning |
@@ -61,6 +61,6 @@ ffmpeg -re -i video.mp4 -c copy -f mpegts -rist_profile main -encryption 128 \
 | `ristProfile` | `main` | `main` (TR-06-2) or `simple` (TR-06-1). Senders that only speak Simple Profile need `simple`; it has no encryption, so it can't be combined with `ristSecret`. A Main Profile receiver does not receive Simple Profile senders |
 | `ristSecret` | empty | Pre-shared key; 10 to 78 characters. The sender needs the same one |
 | `ristAesType` | `128` | `128` or `256`. Must match the sender |
-| `ristLatency` | `1000` | Recovery buffer in ms: how long lost packets can be recovered. This is the main part of the delay you will see; lower it (300 on a good network) for a faster picture |
+| `ristLatency` | `300` | Recovery buffer in ms: how long lost packets can be recovered. This is the main part of the delay you will see; raise it (librist's own default is 1000) on a lossy link, lower it on a good network for a faster picture |
 
 The rules for who can send, one stream at a time, and starting over are the same as for SRT, with the secret in place of the passphrase. A RIST stream that goes quiet is dropped after about 1.5 seconds plus the latency (librist itself only notices after several seconds). DTLS and bonding are not supported.

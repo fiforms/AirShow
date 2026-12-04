@@ -121,7 +121,7 @@ int AppSettings::ristAesType() const {
 
 int AppSettings::ristLatency() const {
     QSettings s;
-    return s.value(QStringLiteral("stream/ristLatency"), 1000).toInt();
+    return s.value(QStringLiteral("stream/ristLatency"), 300).toInt();
 }
 
 // ---------------------------------------------------------------------------

@@ -52,7 +52,7 @@ public:
         QString ristProfile = QStringLiteral("main");   // "main" or "simple"
         QString ristSecret;
         int     ristAesType = 128;
-        int     ristLatencyMs = 1000;
+        int     ristLatencyMs = 300;
 
         Protocol protocol() const {
             if (srtListenPort > 0 || !srtUrl.isEmpty()) return Protocol::Srt;

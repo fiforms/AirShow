@@ -91,7 +91,7 @@ public:
     QString ristSecret() const;
     // 128 (default) or 256. Must match the sender. Key: "stream/ristAesType"
     int ristAesType() const;
-    // Recovery buffer in ms (librist's default is 1000). Key: "stream/ristLatency"
+    // Recovery buffer in ms (librist's own default is 1000). Default 300. Key: "stream/ristLatency"
     int ristLatency() const;
 
     // --- Security settings (Phase 7 / D-11) ------------------------------
