@@ -41,7 +41,7 @@ AirShow also stores remembered devices here (`trustedDevices`, `trustedDeviceNam
 
 ## `[stream]`
 
-SRT and RIST stream receiving, off until set up. The keys (`srtListenPort`, `srtUrl`, `srtPassphrase`, `srtKeyLength`, `srtStreamId`, `srtLatency`, `ristListenPort`, `ristUrl`, `ristProfile`, `ristSecret`, `ristAesType`, `ristLatency`) are described in the [SRT and RIST streams](../README.md#srt-and-rist-streams) section of the README.
+SRT and RIST stream receiving, off until set up. The keys (`srtListenPort`, `srtUrl`, `srtPassphrase`, `srtKeyLength`, `srtStreamId`, `srtLatency`, `ristListenPort`, `ristUrl`, `ristProfile`, `ristSecret`, `ristAesType`, `ristLatency`) are described on the [SRT and RIST streams](streams.md) page.
 
 ## `[app]`
 
