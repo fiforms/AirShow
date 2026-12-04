@@ -249,6 +249,15 @@ target_link_libraries(test_stream PRIVATE
 )
 gtest_discover_tests(test_stream TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
 
+# librist receiver (RIST): needs the librist sender for the loopback tests
+add_executable(test_rist test_rist.cpp)
+target_include_directories(test_rist PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_rist PRIVATE GTest::gtest_main airshow_rist PkgConfig::GST)
+if(RIST_FOUND)
+  target_compile_definitions(test_rist PRIVATE AIRSHOW_HAVE_RIST=1)
+endif()
+gtest_discover_tests(test_rist TEST_SUFFIX "" PROPERTIES TIMEOUT 120)
+
 add_executable(test_stream_handler
   test_stream_handler.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/StreamHandler.cpp
@@ -263,7 +272,11 @@ target_link_libraries(test_stream_handler PRIVATE
   Qt6::Core Qt6::Gui Qt6::Network
   PkgConfig::GST
   OpenSSL::SSL OpenSSL::Crypto
+  airshow_rist
 )
+if(RIST_FOUND)
+  target_compile_definitions(test_stream_handler PRIVATE AIRSHOW_HAVE_RIST=1)
+endif()
 gtest_discover_tests(test_stream_handler TEST_SUFFIX "" PROPERTIES TIMEOUT 90)
 
 # Phase 09 Plan 01 — AirShow protocol handler unit tests (RECV-01, RECV-03)

@@ -19,6 +19,20 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET
   gio-2.0
 )
 
+# librist (optional): RIST stream receiver with pre-shared-key encryption. Without it
+# AirShow builds and runs as before, and a configured RIST receiver says it can't start.
+pkg_check_modules(RIST IMPORTED_TARGET librist)
+add_library(airshow_rist STATIC src/protocol/RistReceiver.cpp)
+target_include_directories(airshow_rist PUBLIC src)
+target_link_libraries(airshow_rist PUBLIC PkgConfig::GST)  # glib logging
+if(RIST_FOUND)
+  target_compile_definitions(airshow_rist PRIVATE AIRSHOW_HAVE_RIST=1)
+  target_link_libraries(airshow_rist PUBLIC PkgConfig::RIST)
+  message(STATUS "librist ${RIST_VERSION} found: RIST stream receiver enabled")
+else()
+  message(STATUS "librist not found: RIST stream receiver disabled")
+endif()
+
 # Avahi (mDNS advertisement on Linux, D-01)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   pkg_check_modules(AVAHI REQUIRED IMPORTED_TARGET
@@ -215,6 +229,7 @@ target_link_libraries(airshow PRIVATE
   airplay
   PkgConfig::PLIST
   protobuf::libprotobuf
+  airshow_rist
 )
 
 

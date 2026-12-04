@@ -1559,7 +1559,8 @@ struct StreamCallerFilter {
 bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     stopStream();
 
-    if (config.port <= 0 || config.port > 65535) {
+    const bool push = config.mode == StreamSourceConfig::Mode::Push;
+    if (!push && (config.port <= 0 || config.port > 65535)) {
         g_warning("MediaPipeline::initStreamPipeline — invalid port %d", config.port);
         return false;
     }
@@ -1578,7 +1579,8 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     }
 
     GstElement* pipeline      = gst_pipeline_new("stream-pipeline");
-    GstElement* srtsrc        = gst_element_factory_make("srtsrc",       "str-srtsrc");
+    GstElement* srtsrc        = push ? gst_element_factory_make("appsrc", "str-appsrc")
+                                     : gst_element_factory_make("srtsrc", "str-srtsrc");
     GstElement* decodebin     = gst_element_factory_make("decodebin",    "str-decodebin");
     GstElement* decodeQueue   = gst_element_factory_make("queue",        "str-decodequeue");
     GstElement* videoConvert  = gst_element_factory_make("videoconvert", "str-videoconvert");
@@ -1601,8 +1603,23 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
 
     const bool listener = config.mode == StreamSourceConfig::Mode::Listener;
     const std::string uri = "srt://" + config.host + ":" + std::to_string(config.port);
-    g_object_set(srtsrc, "latency", config.latencyMs, nullptr);
-    if (listener) {
+    if (push) {
+        // Live MPEG-TS bytes from the caller. Never block the pushing thread (it is
+        // a network receive thread): when the decoder falls behind, drop the oldest.
+        GstCaps* caps = gst_caps_from_string("video/mpegts,systemstream=true");
+        g_object_set(srtsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, "do-timestamp", TRUE,
+                     "block", FALSE, "max-bytes", G_GUINT64_CONSTANT(4194304), "caps", caps,
+                     nullptr);
+        gst_caps_unref(caps);
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(srtsrc), "leaky-type")) {
+            gst_util_set_object_arg(G_OBJECT(srtsrc), "leaky-type", "downstream");
+        }
+    } else {
+        g_object_set(srtsrc, "latency", config.latencyMs, nullptr);
+    }
+    if (push) {
+        // nothing network-specific to configure
+    } else if (listener) {
         // The bind address is localaddress/localport: with mode set after the uri,
         // the uri's port is ignored and a random one is bound
         gst_util_set_object_arg(G_OBJECT(srtsrc), "mode", "listener");
@@ -1611,12 +1628,12 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
         g_object_set(srtsrc, "uri", uri.c_str(), nullptr);
         gst_util_set_object_arg(G_OBJECT(srtsrc), "mode", "caller");
     }
-    if (!config.passphrase.empty()) {
+    if (!push && !config.passphrase.empty()) {
         g_object_set(srtsrc, "passphrase", config.passphrase.c_str(), nullptr);
         gst_util_set_object_arg(G_OBJECT(srtsrc), "pbkeylen",
                                 std::to_string(config.keyLength).c_str());
     }
-    if (!config.streamId.empty()) {
+    if (!push && !config.streamId.empty()) {
         g_object_set(srtsrc, "streamid", config.streamId.c_str(), nullptr);
     }
 
@@ -1661,12 +1678,14 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
                           new DecodebinLink{"audio/", audioQueue}, DecodebinLink::free,
                           GConnectFlags(0));
 
+    if (!push)
     g_signal_connect(srtsrc, "caller-removed",
         G_CALLBACK(+[](GstElement*, gint, GSocketAddress* addr, gpointer self) {
             static_cast<MediaPipeline*>(self)->emitStreamEvent(
                 StreamEvent::Ended, "sender " + socketAddressToString(addr) + " disconnected");
         }), this);
     // Sender connected (listener): report it, and let the config veto it
+    if (!push)
     g_signal_connect(srtsrc, "caller-added",
         G_CALLBACK(+[](GstElement*, gint, GSocketAddress* addr, gpointer self) {
             static_cast<MediaPipeline*>(self)->emitStreamEvent(
@@ -1691,6 +1710,10 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     }
 
     m_streamPipeline = pipeline;
+    {
+        std::lock_guard<std::mutex> lock(m_streamPushMutex);
+        m_streamAppsrc = push ? GST_ELEMENT(gst_object_ref(srtsrc)) : nullptr;
+    }
     m_streamFrames = 0;
     m_streamEnded = false;
 
@@ -1741,10 +1764,23 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     }, this, nullptr);
     gst_object_unref(bus);
 
-    g_message("MediaPipeline::initStreamPipeline — SRT %s %s%s", listener ? "listening on port" : "caller to",
-              listener ? std::to_string(config.port).c_str() : uri.c_str(),
-              config.passphrase.empty() ? "" : " (encrypted)");
+    if (push) {
+        g_message("MediaPipeline::initStreamPipeline — pushed MPEG-TS source");
+    } else {
+        g_message("MediaPipeline::initStreamPipeline — SRT %s %s%s",
+                  listener ? "listening on port" : "caller to",
+                  listener ? std::to_string(config.port).c_str() : uri.c_str(),
+                  config.passphrase.empty() ? "" : " (encrypted)");
+    }
     return true;
+}
+
+bool MediaPipeline::pushStreamData(const uint8_t* data, size_t size) {
+    if (!data || size == 0) return false;
+    std::lock_guard<std::mutex> lock(m_streamPushMutex);
+    if (!m_streamAppsrc) return false;
+    GstBuffer* buffer = gst_buffer_new_memdup(data, size);
+    return gst_app_src_push_buffer(GST_APP_SRC(m_streamAppsrc), buffer) == GST_FLOW_OK;
 }
 
 bool MediaPipeline::playStream() {
@@ -1775,6 +1811,13 @@ bool MediaPipeline::playStream() {
 void MediaPipeline::stopStream() {
     if (!m_streamPipeline) return;
     if (m_streamCancelled) m_streamCancelled->store(true);
+    {
+        std::lock_guard<std::mutex> lock(m_streamPushMutex);
+        if (m_streamAppsrc) {
+            gst_object_unref(m_streamAppsrc);
+            m_streamAppsrc = nullptr;
+        }
+    }
     // NULL first: streaming threads (which call the sync handler) are stopped
     gst_element_set_state(m_streamPipeline, GST_STATE_NULL);
     GstBus* bus = gst_element_get_bus(m_streamPipeline);

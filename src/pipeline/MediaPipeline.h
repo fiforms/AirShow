@@ -149,7 +149,9 @@ public:
     // normally MPEG-TS (any codec decodebin can decode: H.264, HEVC, MPEG-2, AAC, ...).
     // Listener mode waits for a sender to connect; caller mode connects to one.
     struct StreamSourceConfig {
-        enum class Mode { Listener, Caller };
+        // Push: no network source of its own. The caller feeds MPEG-TS bytes with
+        // pushStreamData() (RIST, via librist); host/port/passphrase etc. are unused.
+        enum class Mode { Listener, Caller, Push };
         Mode        mode = Mode::Listener;
         std::string host;                  // caller: server to connect to; listener: ignored
         int         port = 0;
@@ -176,6 +178,10 @@ public:
     // Build the pipeline (PAUSED, nothing connected yet). False if an element is
     // missing or the settings are invalid.
     bool initStreamPipeline(const StreamSourceConfig& config);
+
+    // Push mode only: feed MPEG-TS bytes to the pipeline (copied). Thread-safe;
+    // never blocks: if the decoder falls behind, the oldest data is dropped.
+    bool pushStreamData(const uint8_t* data, size_t size);
 
     // Start connecting/receiving. Returns at once: a caller-mode connect can take
     // seconds, so the state change runs on a GStreamer thread; a failure arrives as
@@ -224,6 +230,8 @@ private:
     // Network stream (SRT) pipeline
     GstElement* m_streamPipeline = nullptr;
     std::atomic<uint64_t> m_streamFrames{0};
+    GstElement* m_streamAppsrc = nullptr;   // Push mode; guarded by m_streamPushMutex
+    std::mutex  m_streamPushMutex;
     std::atomic<bool> m_streamEnded{false};
     std::shared_ptr<std::atomic<bool>> m_streamCancelled;
     std::mutex m_streamCallbackMutex;
