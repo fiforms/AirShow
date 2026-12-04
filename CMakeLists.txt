@@ -16,6 +16,7 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET
   gstreamer-video-1.0>=1.20
   gstreamer-app-1.0>=1.20
   gstreamer-audio-1.0>=1.20
+  gio-2.0
 )
 
 # Avahi (mDNS advertisement on Linux, D-01)

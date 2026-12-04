@@ -1,3 +1,5 @@
+// gio first: its structs have a member named "signals", which Qt's keyword macro breaks
+#include <gio/gio.h>
 #include "pipeline/MediaPipeline.h"
 #include <atomic>
 #include <cstring>
@@ -348,6 +350,7 @@ void MediaPipeline::stop() {
     stopCast();
     // Phase 8: clean up Miracast pipeline (and its bus watch)
     stopMiracast();
+    stopStream();
 }
 
 void MediaPipeline::setVideoFrameCallback(VideoFrameCallback cb)
@@ -1517,6 +1520,269 @@ std::string MediaPipeline::miracastBufferReport() const {
         gst_object_unref(jb);
     }
     return out;
+}
+
+// ── Network stream receiver (SRT) ─────────────────────────────────────────────
+
+void MediaPipeline::setStreamEventCallback(StreamEventCallback cb) {
+    std::lock_guard<std::mutex> lock(m_streamCallbackMutex);
+    m_streamCallback = std::move(cb);
+}
+
+void MediaPipeline::emitStreamEvent(StreamEvent event, const std::string& detail) {
+    // One Ended per session: a lost connection shows up as several messages
+    if (event == StreamEvent::Ended && m_streamEnded.exchange(true)) return;
+    StreamEventCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(m_streamCallbackMutex);
+        cb = m_streamCallback;
+    }
+    if (cb) cb(event, detail);
+}
+
+namespace {
+std::string socketAddressToString(GSocketAddress* address) {
+    if (!address || !G_IS_INET_SOCKET_ADDRESS(address)) return {};
+    GInetAddress* inet = g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address));
+    gchar* text = g_inet_address_to_string(inet);
+    std::string out = text ? text : "";
+    g_free(text);
+    return out;
+}
+
+// "caller-connecting" handler data: the config's accept function.
+struct StreamCallerFilter {
+    std::function<bool(const std::string&, const std::string&)> accept;
+};
+} // namespace
+
+bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
+    stopStream();
+
+    if (config.port <= 0 || config.port > 65535) {
+        g_warning("MediaPipeline::initStreamPipeline — invalid port %d", config.port);
+        return false;
+    }
+    if (config.mode == StreamSourceConfig::Mode::Caller && config.host.empty()) {
+        g_warning("MediaPipeline::initStreamPipeline — caller mode needs a host");
+        return false;
+    }
+    if (!config.passphrase.empty() &&
+        (config.passphrase.size() < 10 || config.passphrase.size() > 79)) {
+        g_warning("MediaPipeline::initStreamPipeline — SRT passphrase must be 10-79 characters");
+        return false;
+    }
+    if (config.keyLength != 16 && config.keyLength != 24 && config.keyLength != 32) {
+        g_warning("MediaPipeline::initStreamPipeline — SRT key length must be 16, 24 or 32");
+        return false;
+    }
+
+    GstElement* pipeline      = gst_pipeline_new("stream-pipeline");
+    GstElement* srtsrc        = gst_element_factory_make("srtsrc",       "str-srtsrc");
+    GstElement* decodebin     = gst_element_factory_make("decodebin",    "str-decodebin");
+    GstElement* decodeQueue   = gst_element_factory_make("queue",        "str-decodequeue");
+    GstElement* videoConvert  = gst_element_factory_make("videoconvert", "str-videoconvert");
+    GstElement* videoSink     = createVideoSink("str-videosink", /*realtime=*/true);
+    GstElement* audioQueue    = gst_element_factory_make("queue",        "str-audioqueue");
+    GstElement* audioConvert  = gst_element_factory_make("audioconvert", "str-audioconvert");
+    GstElement* audioResample = gst_element_factory_make("audioresample","str-audioresample");
+    GstElement* audioSink     = makeAudioSink("str-audiosink");
+
+    GstElement* all[] = {pipeline, srtsrc, decodebin, decodeQueue, videoConvert, videoSink,
+                         audioQueue, audioConvert, audioResample, audioSink};
+    bool created = true;
+    for (GstElement* e : all) created = created && e;
+    if (!created) {
+        g_warning("MediaPipeline::initStreamPipeline — failed to create one or more "
+                  "GStreamer elements (is the 'srt' plugin installed?)");
+        for (GstElement* e : all) if (e) gst_object_unref(e);
+        return false;
+    }
+
+    const bool listener = config.mode == StreamSourceConfig::Mode::Listener;
+    const std::string uri = "srt://" + config.host + ":" + std::to_string(config.port);
+    g_object_set(srtsrc, "latency", config.latencyMs, nullptr);
+    if (listener) {
+        // The bind address is localaddress/localport: with mode set after the uri,
+        // the uri's port is ignored and a random one is bound
+        gst_util_set_object_arg(G_OBJECT(srtsrc), "mode", "listener");
+        g_object_set(srtsrc, "localaddress", "0.0.0.0", "localport", config.port, nullptr);
+    } else {
+        g_object_set(srtsrc, "uri", uri.c_str(), nullptr);
+        gst_util_set_object_arg(G_OBJECT(srtsrc), "mode", "caller");
+    }
+    if (!config.passphrase.empty()) {
+        g_object_set(srtsrc, "passphrase", config.passphrase.c_str(), nullptr);
+        gst_util_set_object_arg(G_OBJECT(srtsrc), "pbkeylen",
+                                std::to_string(config.keyLength).c_str());
+    }
+    if (!config.streamId.empty()) {
+        g_object_set(srtsrc, "streamid", config.streamId.c_str(), nullptr);
+    }
+
+    // Decoded frames waiting for RGBA conversion: keep the newest two (see Miracast)
+    g_object_set(decodeQueue,
+        "max-size-buffers", 2, "max-size-bytes", 0,
+        "max-size-time", G_GUINT64_CONSTANT(0), "leaky", 2, nullptr);
+    useAllCores(videoConvert);
+    // The audio branch shares decodebin's streaming thread with video: never let
+    // a full audio queue stall the picture.
+    g_object_set(audioQueue, "leaky", 2, nullptr);
+    // No video-sink or audio-sink clock sync, as for the other live protocols
+    // (autoaudiosink creates the real sink as a child: set it there). async=FALSE:
+    // a stream without audio must not hold the pipeline in PAUSED waiting for it.
+    if (GST_IS_BIN(audioSink)) {
+        g_signal_connect(audioSink, "element-added",
+            G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
+                if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "sync")) {
+                    g_object_set(child, "sync", FALSE, "async", FALSE, nullptr);
+                }
+            }), nullptr);
+    }
+
+    gst_bin_add_many(GST_BIN(pipeline), srtsrc, decodebin, decodeQueue, videoConvert, videoSink,
+                     audioQueue, audioConvert, audioResample, audioSink, nullptr);
+    if (!gst_element_link(srtsrc, decodebin) ||
+        !gst_element_link_many(decodeQueue, videoConvert, videoSink, nullptr) ||
+        !gst_element_link_many(audioQueue, audioConvert, audioResample, audioSink, nullptr)) {
+        g_warning("MediaPipeline::initStreamPipeline — failed to link elements");
+        gst_object_unref(pipeline);
+        return false;
+    }
+
+    // decodebin picks the decoders (hardware where available) and adds one pad per
+    // elementary stream; route video and audio into the pre-linked branches.
+    g_object_set(decodebin, "async-handling", FALSE, nullptr);
+    g_signal_connect(decodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), nullptr);
+    g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
+                          new DecodebinLink{"video/", decodeQueue}, DecodebinLink::free,
+                          GConnectFlags(0));
+    g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
+                          new DecodebinLink{"audio/", audioQueue}, DecodebinLink::free,
+                          GConnectFlags(0));
+
+    g_signal_connect(srtsrc, "caller-removed",
+        G_CALLBACK(+[](GstElement*, gint, GSocketAddress* addr, gpointer self) {
+            static_cast<MediaPipeline*>(self)->emitStreamEvent(
+                StreamEvent::Ended, "sender " + socketAddressToString(addr) + " disconnected");
+        }), this);
+    // Sender connected (listener): report it, and let the config veto it
+    g_signal_connect(srtsrc, "caller-added",
+        G_CALLBACK(+[](GstElement*, gint, GSocketAddress* addr, gpointer self) {
+            static_cast<MediaPipeline*>(self)->emitStreamEvent(
+                StreamEvent::PeerConnected, socketAddressToString(addr));
+        }), this);
+    if (listener && config.acceptCaller) {
+        // "caller-connecting" is only emitted when authentication is on
+        g_object_set(srtsrc, "authentication", TRUE, nullptr);
+        g_signal_connect_data(srtsrc, "caller-connecting",
+            G_CALLBACK(+[](GstElement*, GSocketAddress* addr, const gchar* streamId,
+                           gpointer data) -> gboolean {
+                auto* filter = static_cast<StreamCallerFilter*>(data);
+                const bool ok = filter->accept(socketAddressToString(addr),
+                                               streamId ? streamId : "");
+                if (!ok) g_message("MediaPipeline: SRT sender %s refused",
+                                   socketAddressToString(addr).c_str());
+                return ok;
+            }),
+            new StreamCallerFilter{config.acceptCaller},
+            [](gpointer data, GClosure*) { delete static_cast<StreamCallerFilter*>(data); },
+            GConnectFlags(0));
+    }
+
+    m_streamPipeline = pipeline;
+    m_streamFrames = 0;
+    m_streamEnded = false;
+
+    GstPad* sinkPad = gst_element_get_static_pad(videoSink, "sink");
+    gst_pad_add_probe(sinkPad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad*, GstPadProbeInfo*, gpointer self) -> GstPadProbeReturn {
+            auto* mp = static_cast<MediaPipeline*>(self);
+            if (mp->m_streamFrames.fetch_add(1) == 0) {
+                g_message("MediaPipeline: first stream video frame decoded");
+                mp->emitStreamEvent(StreamEvent::FirstFrame, {});
+            }
+            return GST_PAD_PROBE_OK;
+        }, this, nullptr);
+    gst_object_unref(sinkPad);
+
+    // Sync handler, not a bus watch: see initMiracastPipeline
+    GstBus* bus = gst_element_get_bus(m_streamPipeline);
+    gst_bus_set_sync_handler(bus, [](GstBus*, GstMessage* msg, gpointer self) -> GstBusSyncReply {
+        auto* mp = static_cast<MediaPipeline*>(self);
+        GError* err = nullptr;
+        gchar*  dbg = nullptr;
+        switch (GST_MESSAGE_TYPE(msg)) {
+        case GST_MESSAGE_ERROR:
+            gst_message_parse_error(msg, &err, &dbg);
+            g_warning("Stream pipeline error from %s: %s (%s)",
+                      GST_OBJECT_NAME(msg->src), err->message, dbg ? dbg : "");
+            mp->emitStreamEvent(StreamEvent::Failed, err->message);
+            break;
+        case GST_MESSAGE_WARNING:
+            gst_message_parse_warning(msg, &err, &dbg);
+            g_warning("Stream pipeline warning from %s: %s (%s)",
+                      GST_OBJECT_NAME(msg->src), err->message, dbg ? dbg : "");
+            // srtsrc does not stop when the link breaks: it warns, then waits for a
+            // new connection ("Trying to reconnect"). Report that as the end.
+            if (std::strcmp(GST_OBJECT_NAME(msg->src), "str-srtsrc") == 0) {
+                mp->emitStreamEvent(StreamEvent::Ended, err->message);
+            }
+            break;
+        case GST_MESSAGE_EOS:
+            mp->emitStreamEvent(StreamEvent::Ended, "end of stream");
+            break;
+        default:
+            break;
+        }
+        if (err) g_error_free(err);
+        g_free(dbg);
+        return GST_BUS_DROP;
+    }, this, nullptr);
+    gst_object_unref(bus);
+
+    g_message("MediaPipeline::initStreamPipeline — SRT %s %s%s", listener ? "listening on port" : "caller to",
+              listener ? std::to_string(config.port).c_str() : uri.c_str(),
+              config.passphrase.empty() ? "" : " (encrypted)");
+    return true;
+}
+
+bool MediaPipeline::playStream() {
+    if (!m_streamPipeline) return false;
+    // A caller-mode connect blocks the state change: run it off the caller's thread.
+    // call_async keeps its own ref on the pipeline; the cancel flag stops a late
+    // start after stopStream() (which would revive a pipeline nobody owns).
+    struct Job {
+        MediaPipeline* self;
+        std::shared_ptr<std::atomic<bool>> cancelled;
+    };
+    m_streamCancelled = std::make_shared<std::atomic<bool>>(false);
+    gst_element_call_async(m_streamPipeline,
+        [](GstElement* pipeline, gpointer data) {
+            auto* job = static_cast<Job*>(data);
+            if (job->cancelled->load()) return;
+            if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE &&
+                !job->cancelled->load()) {
+                job->self->emitStreamEvent(StreamEvent::Failed,
+                                           "could not start the SRT receiver");
+            }
+        },
+        new Job{this, m_streamCancelled},
+        [](gpointer data) { delete static_cast<Job*>(data); });
+    return true;
+}
+
+void MediaPipeline::stopStream() {
+    if (!m_streamPipeline) return;
+    if (m_streamCancelled) m_streamCancelled->store(true);
+    // NULL first: streaming threads (which call the sync handler) are stopped
+    gst_element_set_state(m_streamPipeline, GST_STATE_NULL);
+    GstBus* bus = gst_element_get_bus(m_streamPipeline);
+    gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
+    gst_object_unref(bus);
+    gst_object_unref(m_streamPipeline);
+    m_streamPipeline = nullptr;
+    g_message("MediaPipeline::stopStream — pipeline stopped and cleaned up");
 }
 
 } // namespace airshow

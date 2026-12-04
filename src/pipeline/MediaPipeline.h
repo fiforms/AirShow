@@ -7,6 +7,7 @@
 #include <functional>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -143,6 +144,50 @@ public:
     // White-box accessor for tests — allows gst_element_get_state on the miracast pipeline.
     GstElement* miracastPipeline() const { return m_miracastPipeline; }
 
+    // Network video stream receiver (SRT): srtsrc ! decodebin, with video and audio
+    // going to the same display branches as the other protocols. The stream is
+    // normally MPEG-TS (any codec decodebin can decode: H.264, HEVC, MPEG-2, AAC, ...).
+    // Listener mode waits for a sender to connect; caller mode connects to one.
+    struct StreamSourceConfig {
+        enum class Mode { Listener, Caller };
+        Mode        mode = Mode::Listener;
+        std::string host;                  // caller: server to connect to; listener: ignored
+        int         port = 0;
+        std::string passphrase;            // SRT encryption, 10-79 characters; empty = none
+        int         keyLength = 16;        // AES key bytes: 16 (AES-128), 24 or 32
+        std::string streamId;              // SRT access-control stream id; empty = none
+        int         latencyMs = 200;       // SRT receive latency (loss recovery window)
+        // Listener only: called when a sender connects (from an SRT thread) with its
+        // IP address and stream id; return false to refuse it. Default: accept all.
+        std::function<bool(const std::string& address, const std::string& streamId)> acceptCaller;
+    };
+    enum class StreamEvent {
+        PeerConnected,  // listener: a sender connected (detail = its address)
+        FirstFrame,     // the first video frame was decoded
+        Ended,          // connection lost or stream finished (detail = why); sent once
+                        // per session, also when a caller-mode connect never succeeds
+        Failed          // pipeline error (detail = message)
+    };
+    using StreamEventCallback = std::function<void(StreamEvent, const std::string& detail)>;
+
+    // Events arrive on GStreamer threads. Set before initStreamPipeline.
+    void setStreamEventCallback(StreamEventCallback cb);
+
+    // Build the pipeline (PAUSED, nothing connected yet). False if an element is
+    // missing or the settings are invalid.
+    bool initStreamPipeline(const StreamSourceConfig& config);
+
+    // Start connecting/receiving. Returns at once: a caller-mode connect can take
+    // seconds, so the state change runs on a GStreamer thread; a failure arrives as
+    // StreamEvent::Failed.
+    bool playStream();
+
+    // Stop and clean up. Safe to call if not started.
+    void stopStream();
+
+    uint64_t streamFramesDecoded() const { return m_streamFrames.load(); }
+    GstElement* streamPipeline() const { return m_streamPipeline; }
+
 private:
     GstElement* m_pipeline        = nullptr;
     GstElement* m_decoderPipeline = nullptr;
@@ -175,6 +220,15 @@ private:
     GstElement* m_miracastPipeline = nullptr;
     std::atomic<uint64_t> m_miracastFrames{0};
     std::atomic<uint64_t> m_miracastErrors{0};
+
+    // Network stream (SRT) pipeline
+    GstElement* m_streamPipeline = nullptr;
+    std::atomic<uint64_t> m_streamFrames{0};
+    std::atomic<bool> m_streamEnded{false};
+    std::shared_ptr<std::atomic<bool>> m_streamCancelled;
+    std::mutex m_streamCallbackMutex;
+    StreamEventCallback m_streamCallback;
+    void emitStreamEvent(StreamEvent event, const std::string& detail);
 
     // Static member callback for decodebin "element-added" signal (Plan 03).
     // Declared here so it has natural access to private members via the
