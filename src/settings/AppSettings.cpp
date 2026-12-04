@@ -90,7 +90,7 @@ QString AppSettings::srtStreamId() const {
 
 int AppSettings::srtLatency() const {
     QSettings s;
-    return s.value(QStringLiteral("stream/srtLatency"), 200).toInt();
+    return s.value(QStringLiteral("stream/srtLatency"), 100).toInt();
 }
 
 int AppSettings::ristListenPort() const {

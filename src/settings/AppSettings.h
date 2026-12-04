@@ -72,7 +72,7 @@ public:
     // this id (empty = any); a caller sends it. Key: "stream/srtStreamId"
     QString srtStreamId() const;
 
-    // Receive latency in ms: how long lost packets can be recovered. Default 200.
+    // Receive latency in ms: how long lost packets can be recovered. Default 100.
     // Key: "stream/srtLatency"
     int srtLatency() const;
 

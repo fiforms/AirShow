@@ -32,7 +32,7 @@ srtPassphrase=a passphrase of 10 to 79 characters
 | `srtPassphrase` | empty | Enables SRT encryption; 10 to 79 characters. The sender needs the same one |
 | `srtKeyLength` | `16` | AES key size in bytes: `16` (AES-128), `24` or `32`. Must match the sender |
 | `srtStreamId` | empty | A listener accepts only senders using this stream id; a caller sends it |
-| `srtLatency` | `200` | Milliseconds SRT may spend recovering lost packets. Raise it for a lossy link |
+| `srtLatency` | `100` | Milliseconds SRT may spend recovering lost packets. Raise it for a lossy link |
 
 **Who can send.** SRT has no pairing and enabling the receiver is your consent, so there is no approval prompt. With no passphrase, a listener takes only senders on the local network and the stream is unencrypted (AirShow logs a warning). With a passphrase it takes senders from anywhere, since the passphrase is the credential: this is what makes a stream over the internet possible, so open the UDP port in your router only with one set.
 

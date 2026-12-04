@@ -45,7 +45,7 @@ public:
         QString srtPassphrase;
         int     srtKeyLength = 16;
         QString srtStreamId;
-        int     srtLatencyMs = 200;
+        int     srtLatencyMs = 100;
         // RIST (used only if no SRT source is configured)
         int     ristListenPort = 0;
         QString ristUrl;             // "rist://host:port"
