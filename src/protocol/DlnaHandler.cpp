@@ -411,13 +411,8 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
     // setUri() stops any current playback (GST_STATE_NULL) then sets the new URI
     // and prerolls (GST_STATE_PAUSED). Single-session model (D-12).
     QMetaObject::invokeMethod(this, [this, uri]() {
-        if (m_pipeline) {
-            // Nothing else builds the URI pipeline for DLNA; without this setUri()
-            // warns "URI pipeline not initialized" and Play does nothing.
-            if (!m_pipeline->initUriPipeline(nullptr)) {
-                qWarning("DlnaHandler: could not create the URI pipeline for '%s'", uri.c_str());
-                return;
-            }
+        // A fresh pipeline per URI: Cast shares it and may have configured it.
+        if (m_pipeline && m_pipeline->initUriPipeline(nullptr)) {
             m_pipeline->setUri(uri);
         }
     }, Qt::QueuedConnection);
