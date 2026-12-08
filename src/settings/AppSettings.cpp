@@ -83,6 +83,31 @@ void AppSettings::setDropWifiForWifiDirect(const QString& v) {
     s.setValue(QStringLiteral("miracast/dropWifi"), v);
 }
 
+int AppSettings::videoMaxHeight() const {
+    QSettings s;
+    const QString v = s.value(QStringLiteral("video/maxResolution"), QStringLiteral("1080"))
+                          .toString().trimmed().toLower();
+    return parseVideoMaxHeight(v);
+}
+
+// static
+int AppSettings::parseVideoMaxHeight(const QString& text) {
+    const QString v = text.trimmed().toLower();
+    if (v == QLatin1String("none") || v == QLatin1String("unlimited") || v == QLatin1String("0"))
+        return 0;
+    if (v == QLatin1String("4k")) return 2160;
+    QString digits = v;
+    if (digits.endsWith(QLatin1Char('p'))) digits.chop(1);
+    bool ok = false;
+    const int n = digits.toInt(&ok);
+    return (ok && n >= 120) ? n : -1;   // -1: not understood
+}
+
+bool AppSettings::videoHardwareAcceleration() const {
+    QSettings s;
+    return s.value(QStringLiteral("video/hardwareAcceleration"), true).toBool();
+}
+
 QString AppSettings::miracastMaxResolution() const {
     QSettings s;
     return s.value(QStringLiteral("miracast/maxResolution"), QStringLiteral("auto"))

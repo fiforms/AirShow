@@ -629,8 +629,8 @@ constexpr int kMinFrames = 30;
 int decodeFramesFrom(const char* host, int port, bool ipv6Source) {
     GError* err = nullptr;
     const std::string launch =
-        "videotestsrc is-live=true pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 "
-        "! x264enc tune=zerolatency key-int-max=15 ! h264parse ! mux. "
+        "videotestsrc is-live=true pattern=ball ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 "
+        "! x264enc tune=zerolatency key-int-max=15 ! video/x-h264,profile=high ! h264parse ! mux. "
         "audiotestsrc is-live=true wave=sine ! audio/x-raw,rate=48000,channels=2 "
         "! avenc_aac ! aacparse ! mux. "
         "mpegtsmux name=mux ! rtpmp2tpay ! udpsink host=" + std::string(host) +
@@ -1076,8 +1076,8 @@ TEST(MiracastHandlerTest, MidStreamMessagesKeepStreaming) {
 TEST(MiracastHandlerTest, MiracastPipelineSurvivesProgramChange) {
     auto makeSender = [](bool audio) {
         std::string launch =
-            "videotestsrc is-live=true pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 "
-            "! x264enc tune=zerolatency key-int-max=15 ! h264parse ! mux. ";
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 "
+            "! x264enc tune=zerolatency key-int-max=15 ! video/x-h264,profile=high ! h264parse ! mux. ";
         if (audio) {
             launch += "audiotestsrc is-live=true ! audio/x-raw,rate=48000,channels=2 "
                       "! avenc_aac ! aacparse ! mux. ";

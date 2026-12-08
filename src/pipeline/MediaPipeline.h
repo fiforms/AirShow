@@ -19,6 +19,13 @@ namespace airshow {
 
 class MediaPipeline {
 public:
+    // Process-wide video policy, set once at startup (before any pipeline is built).
+    // Largest video height handed to the display: frames are scaled down to fit
+    // maxHeight * 16/9 x maxHeight (either way up), aspect ratio kept. 0 = no limit.
+    static void setMaxVideoHeight(int height);
+    // false: software decode and CPU conversion only, in every protocol.
+    static void setHardwareAcceleration(bool enabled);
+
     MediaPipeline();
     ~MediaPipeline();
 

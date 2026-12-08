@@ -59,6 +59,19 @@ public:
     QString dropWifiForWifiDirect() const;
     void setDropWifiForWifiDirect(const QString& v);
 
+    // --- Video (all protocols) ------------------------------------------------
+    // Largest video height shown, in pixels: frames are scaled down to fit
+    // height*16/9 x height (either way up), aspect ratio kept. Accepts 720, 1080
+    // (default), 1440, 2160 or any number, or "none" for no limit (returned as 0).
+    // Key: "video/maxResolution"
+    int videoMaxHeight() const;   // -1 if the setting is not understood
+    // "1080", "1080p", "4k", "none"... -> pixels; 0 = no limit, -1 = not understood.
+    static int parseVideoMaxHeight(const QString& text);
+
+    // Use hardware video decoding and GPU conversion where available (default).
+    // Key: "video/hardwareAcceleration"
+    bool videoHardwareAcceleration() const;
+
     // Highest video resolution offered to Miracast sources: "1080" (up to
     // 1080p60), "720" (up to 720p30), or "auto" (default): 720 on ARM boards
     // without VA-API hardware decode (e.g. Raspberry Pi), whose software

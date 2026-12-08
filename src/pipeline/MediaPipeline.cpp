@@ -9,6 +9,8 @@
 #include <gst/app/gstappsrc.h>
 #include <glib.h>
 #include <tuple>
+#include <algorithm>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -72,8 +74,9 @@ GstElement* makeAudioSink(const char* name) {
 }  // namespace
 
 namespace {
-// Longest side of URI-playback video frames handed to the display (see vapostproc).
-constexpr int kMaxUriVideoDim = 1920;
+// Process-wide video policy, set once at startup (settings / command line).
+std::atomic<int>  g_maxVideoHeight{1080};   // 0 = no limit
+std::atomic<bool> g_hardwareAcceleration{true};
 
 // H.264 decoder for live mirroring: VA-API hardware decode (Intel/AMD GPUs;
 // vaapiFactory is the element the caller prefers), else software.
@@ -84,30 +87,20 @@ constexpr int kMaxUriVideoDim = 1920;
 // v4l2h264dec ! v4l2convert ! RGBA + a pixel copy = 3.5 fps, v4l2h264dec !
 // videoconvert = 13.5 fps, avdec_h264 ! videoconvert (4 threads) = 29 fps.
 // Using them needs a zero-copy (DMABuf -> EGL) display path.
-GstElement* makeH264Decoder(const char* vaapiFactory, const char* name, const char* context) {
-    for (const char* factory : {vaapiFactory, "avdec_h264"}) {
+GstElement* makeH264Decoder(const char* vaapiFactory, const char* name, const char* context,
+                            bool* gpuDecode = nullptr) {
+    // vah264dec is the current VA-API decoder (gst-plugins-bad "va"); the
+    // caller's legacy gst-vaapi element is the second choice.
+    const bool hw = g_hardwareAcceleration.load();
+    for (const char* factory : {"vah264dec", vaapiFactory, "avdec_h264"}) {
+        if (!hw && std::strcmp(factory, "avdec_h264") != 0) continue;
         if (GstElement* e = gst_element_factory_make(factory, name)) {
             g_message("%s — H.264 decoder: %s", context, factory);
+            if (gpuDecode) *gpuDecode = (std::strcmp(factory, "avdec_h264") != 0);
             return e;
         }
     }
     return nullptr;
-}
-
-// uridecodebin "autoplug-select" handler: never use a V4L2 hardware video decoder
-// (Raspberry Pi). Its DMA-buffer frames are read uncached by the CPU RGBA
-// conversion, several times slower than software decode + multi-threaded
-// videoconvert (see makeH264Decoder). Skipping makes decodebin fall back to avdec_*.
-guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* factory, gpointer) {
-    constexpr guint kAutoplugTry = 0, kAutoplugSkip = 2;  // GstAutoplugSelectResult
-    const gchar* name  = GST_OBJECT_NAME(factory);
-    const gchar* klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
-    if (name && klass && g_str_has_prefix(name, "v4l2") &&
-        strstr(klass, "Decoder") && strstr(klass, "Video")) {
-        g_message("MediaPipeline URI: skipping hardware decoder %s", name);
-        return kAutoplugSkip;
-    }
-    return kAutoplugTry;
 }
 
 // RGBA conversion for the appsink is per-pixel CPU work: use every core.
@@ -117,11 +110,173 @@ void useAllCores(GstElement* videoConvert) {
         g_object_set(videoConvert, "n-threads", g_get_num_processors(), nullptr);
     }
 }
+
+// Everything between the decoder and the appsink: [rotation] ! convert to RGBA !
+// scale to the configured maximum size. With GPU decode, vapostproc does all of it
+// on the GPU so only display-sized frames reach the CPU; measured on a Renoir iGPU,
+// 10 s of H.264: 1080p60 6.6 s CPU (avdec_h264 ! videoconvert) vs 0.2 s, 4K30 11.8 s
+// vs 0.2 s, and 4K/60 HEVC rotated 46 s to play 17.5 s vs real time. Without a GPU
+// (or with hardware acceleration switched off) it is [videoflip !] videoconvertscale.
+//
+// The output size is computed from the stream, because a width/height range makes
+// GStreamer pick a square: a probe on the first element's sink pad reads the
+// size from the caps event and the rotation from the orientation tag, fits the frame
+// inside maxHeight*16/9 x maxHeight (either way up) keeping its aspect ratio, and
+// sets the capsfilter at the end.
+struct VideoTailState {
+    GstElement* caps = nullptr;
+    int  maxHeight = 1080;
+    int  inW = 0, inH = 0;
+    bool swap = false;       // rotation by 90/270 degrees
+    bool autoRotate = false;
+
+    void update() {
+        if (!caps || inW <= 0 || inH <= 0) return;
+        int w = swap ? inH : inW, h = swap ? inW : inH;
+        if (maxHeight > 0) {
+            const double boxLong = maxHeight * 16.0 / 9.0, boxShort = maxHeight;
+            const double lng = std::max(w, h), sht = std::min(w, h);
+            const double k = std::min({1.0, boxLong / lng, boxShort / sht});
+            if (k < 1.0) {
+                w = std::max(2, static_cast<int>(w * k + 0.5) & ~1);
+                h = std::max(2, static_cast<int>(h * k + 0.5) & ~1);
+            }
+        }
+        const std::string str = "video/x-raw,format=RGBA,width=" + std::to_string(w) +
+                                ",height=" + std::to_string(h);
+        GstCaps* c = gst_caps_from_string(str.c_str());
+        g_object_set(caps, "caps", c, nullptr);
+        gst_caps_unref(c);
+    }
+};
+
+GstPadProbeReturn videoTailProbe(GstPad*, GstPadProbeInfo* info, gpointer data) {
+    auto* st = static_cast<VideoTailState*>(data);
+    GstEvent* ev = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(ev) == GST_EVENT_CAPS) {
+        GstCaps* c = nullptr;
+        gst_event_parse_caps(ev, &c);
+        const GstStructure* str = c ? gst_caps_get_structure(c, 0) : nullptr;
+        int w = 0, h = 0;
+        if (str && gst_structure_get_int(str, "width", &w) &&
+            gst_structure_get_int(str, "height", &h)) {
+            st->inW = w;
+            st->inH = h;
+            st->update();
+        }
+    } else if (GST_EVENT_TYPE(ev) == GST_EVENT_TAG && st->autoRotate) {
+        GstTagList* tags = nullptr;
+        gst_event_parse_tag(ev, &tags);
+        gchar* orient = nullptr;
+        if (tags && gst_tag_list_get_string(tags, GST_TAG_IMAGE_ORIENTATION, &orient)) {
+            st->swap = strstr(orient, "rotate-90") || strstr(orient, "rotate-270");
+            g_free(orient);
+            st->update();
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+// gpu: use vapostproc when available (and hardware acceleration is not disabled).
+// autoRotate: follow the stream's rotation tag (file playback). Never returns null.
+GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate) {
+    GstElement* bin = gst_bin_new(name);
+    std::vector<GstElement*> chain;
+    if (gpu && g_hardwareAcceleration.load()) {
+        if (GstElement* post = gst_element_factory_make("vapostproc", nullptr)) {
+            if (autoRotate) g_object_set(post, "video-direction", 8 /* auto */, nullptr);
+            chain.push_back(post);
+        }
+    }
+    if (chain.empty()) {
+        if (autoRotate) {
+            if (GstElement* flip = gst_element_factory_make("videoflip", nullptr)) {
+                g_object_set(flip, "video-direction", 8 /* auto */, nullptr);
+                chain.push_back(flip);
+            } else {
+                g_warning("MediaPipeline: videoflip missing, rotation metadata ignored");
+            }
+        }
+        GstElement* conv = gst_element_factory_make("videoconvertscale", nullptr);
+        if (!conv) conv = gst_element_factory_make("videoconvert", nullptr);
+        useAllCores(conv);
+        chain.push_back(conv);
+    }
+    GstElement* caps = gst_element_factory_make("capsfilter", nullptr);
+    auto* st = new VideoTailState;
+    st->caps = caps;
+    st->maxHeight = g_maxVideoHeight.load();
+    st->autoRotate = autoRotate;
+    GstCaps* c = gst_caps_from_string("video/x-raw,format=RGBA");
+    g_object_set(caps, "caps", c, nullptr);
+    gst_caps_unref(c);
+    chain.push_back(caps);
+    for (GstElement* e : chain) gst_bin_add(GST_BIN(bin), e);
+    for (size_t i = 0; i + 1 < chain.size(); ++i) gst_element_link(chain[i], chain[i + 1]);
+    GstPad* sinkPad = gst_element_get_static_pad(chain.front(), "sink");
+    GstPad* srcPad  = gst_element_get_static_pad(caps, "src");
+    gst_pad_add_probe(sinkPad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, videoTailProbe, st,
+                      [](gpointer d) { delete static_cast<VideoTailState*>(d); });
+    gst_element_add_pad(bin, gst_ghost_pad_new("sink", sinkPad));
+    gst_element_add_pad(bin, gst_ghost_pad_new("src", srcPad));
+    gst_object_unref(sinkPad);
+    gst_object_unref(srcPad);
+    return bin;
+}
+
+// Called when decodebin exposes its video pad: build the tail that matches the
+// decoder it chose and put it between the pre-linked queue and the video sink.
+void insertVideoTail(GstElement* decodebin, GstElement* queue, GstElement* sink,
+                     const char* name, bool gpu, bool autoRotate) {
+    GstObject* pipe = gst_element_get_parent(decodebin);
+    if (!pipe) return;
+    GstPad* qsrc = gst_element_get_static_pad(queue, "src");
+    const bool done = qsrc && gst_pad_is_linked(qsrc);
+    if (qsrc) gst_object_unref(qsrc);
+    if (!done) {
+        GstElement* tail = makeVideoTail(name, gpu, autoRotate);
+        gst_bin_add(GST_BIN(pipe), tail);
+        if (!gst_element_link_many(queue, tail, sink, nullptr))
+            g_warning("MediaPipeline: could not link the video tail");
+        gst_element_sync_state_with_parent(tail);
+    }
+    gst_object_unref(pipe);
+}
+
+// uridecodebin "autoplug-select" handler: never use a V4L2 hardware video decoder
+// (Raspberry Pi). Its DMA-buffer frames are read uncached by the CPU RGBA
+// conversion, several times slower than software decode + multi-threaded
+// videoconvert (see makeH264Decoder). Skipping makes decodebin fall back to avdec_*.
+// What decodebin chose, so the video tail can match the decoder's output.
+struct DecoderChoice {
+    std::atomic<bool> vaDecoder{false};   // frames arrive as VA surfaces
+};
+
+guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* factory,
+                           gpointer data) {
+    constexpr guint kAutoplugTry = 0, kAutoplugSkip = 2;  // GstAutoplugSelectResult
+    const gchar* name  = GST_OBJECT_NAME(factory);
+    const gchar* klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
+    const bool isVideoDecoder = klass && strstr(klass, "Decoder") && strstr(klass, "Video");
+    if (name && isVideoDecoder &&
+        (g_str_has_prefix(name, "v4l2") ||
+         (!g_hardwareAcceleration.load() && strstr(klass, "Hardware")))) {
+        g_message("MediaPipeline: skipping hardware decoder %s", name);
+        return kAutoplugSkip;
+    }
+    if (name && isVideoDecoder && data && g_str_has_prefix(name, "va"))
+        static_cast<DecoderChoice*>(data)->vaDecoder = true;
+    return kAutoplugTry;
+}
+
 } // namespace
 
 // ── MediaPipeline ────────────────────────────────────────────────────────────
 
 MediaPipeline::MediaPipeline() = default;
+
+void MediaPipeline::setMaxVideoHeight(int height) { g_maxVideoHeight = std::max(0, height); }
+void MediaPipeline::setHardwareAcceleration(bool enabled) { g_hardwareAcceleration = enabled; }
 
 MediaPipeline::~MediaPipeline() {
     stop();
@@ -538,9 +693,13 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     }
 
     // Video decoder: hardware (VA-API) first, avdec_h264 fallback (D-12)
+    bool gpuDecode = false;
     GstElement* videoDecode = makeH264Decoder("vaapih264dec", "videodecode",
-                                              "MediaPipeline::initAppsrcPipeline");
-    useAllCores(videoConvert);
+                                              "MediaPipeline::initAppsrcPipeline", &gpuDecode);
+    if (videoConvert) {
+        gst_object_unref(videoConvert);
+        videoConvert = makeVideoTail("videotail", gpuDecode, /*autoRotate=*/false);
+    }
 
     GstElement* videoSink = createVideoSink("videosink", /*realtime=*/true);
 
@@ -730,37 +889,11 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
     GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
-    // Rotation metadata (phone video) and the conversion to RGBA for the appsink.
-    // Preferred: vapostproc does rotation, RGBA conversion and a downscale to
-    // fit kMaxUriVideoDim on the GPU, so only display-sized frames are copied to
-    // the CPU. Measured on 4K/60 HEVC (120 Mbit/s, rotated) on a Renoir iGPU:
-    // videoflip ! videoconvert = 2.6x too slow for real time at 96% CPU;
-    // vapostproc = real time at ~30% CPU. Fallback: CPU videoflip (follows the
-    // image-orientation tag) ! videoconvert.
-    GstElement* videoPost = gst_element_factory_make("vapostproc", "uri-videopost");
-    GstElement* postCaps  = nullptr;
-    GstElement* videoFlip = nullptr;
-    if (videoPost) {
-        g_object_set(videoPost, "video-direction", 8 /* auto */, nullptr);
-        postCaps = gst_element_factory_make("capsfilter", "uri-videopostcaps");
-        if (postCaps) {
-            const std::string capsStr = "video/x-raw,format=RGBA,width=[1," +
-                std::to_string(kMaxUriVideoDim) + "],height=[1," +
-                std::to_string(kMaxUriVideoDim) + "]";
-            GstCaps* c = gst_caps_from_string(capsStr.c_str());
-            g_object_set(postCaps, "caps", c, nullptr);
-            gst_caps_unref(c);
-        } else {
-            gst_object_unref(videoPost);
-            videoPost = nullptr;
-        }
-    }
-    if (!videoPost) {
-        videoFlip = gst_element_factory_make("videoflip", "uri-videoflip");
-        if (videoFlip) g_object_set(videoFlip, "video-direction", 8 /* auto */, nullptr);
-        else g_warning("MediaPipeline::initUriPipeline — no vapostproc or videoflip, rotation metadata ignored");
-    }
-    useAllCores(videoConvert);
+    // Rotation metadata (phone video), RGBA conversion and the size cap are applied
+    // by a tail built when the video pad appears (see makeVideoTail / insertVideoTail).
+    gst_object_unref(videoConvert);
+    videoConvert = nullptr;
+
     if (live && videoQueue) {
         g_object_set(videoQueue,
             "max-size-buffers", 2,
@@ -800,7 +933,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     }
 
     if (!pipeline || !uridecodebin || !audioConvert || !audioResample || !volume || !audioSink ||
-        !videoQueue || !videoConvert || !videoSink) {
+        !videoQueue || !videoSink) {
         g_warning("MediaPipeline::initUriPipeline — failed to create one or more GStreamer elements");
         if (pipeline)      gst_object_unref(pipeline);
         if (uridecodebin)  gst_object_unref(uridecodebin);
@@ -817,11 +950,9 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     // Add all elements to pipeline — uridecodebin is not linked to sinks yet;
     // dynamic pads will be linked via pad-added callback
     gst_bin_add_many(GST_BIN(pipeline),
-        uridecodebin, videoQueue, videoConvert, videoSink,
+        uridecodebin, videoQueue, videoSink,
         audioConvert, audioResample, volume, audioSink,
         nullptr);
-    if (videoFlip) gst_bin_add(GST_BIN(pipeline), videoFlip);
-    if (videoPost) gst_bin_add_many(GST_BIN(pipeline), videoPost, postCaps, nullptr);
 
     // Pre-link the static parts of audio chain: audioconvert ! audioresample ! volume ! autoaudiosink
     // These are linked now; uridecodebin audio pad will link to audioconvert's sink in pad-added
@@ -831,28 +962,21 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         return false;
     }
 
-    // Pre-link video chain: queue ! videoconvert ! videosink
-    const bool videoLinked = videoPost
-        ? gst_element_link_many(videoQueue, videoPost, postCaps, videoSink, nullptr)
-        : videoFlip
-        ? gst_element_link_many(videoQueue, videoFlip, videoConvert, videoSink, nullptr)
-        : gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr);
-    if (!videoLinked) {
-        g_warning("MediaPipeline::initUriPipeline — failed to pre-link video chain");
-        gst_object_unref(pipeline);
-        return false;
-    }
-
     // Connect pad-added signal on uridecodebin to link audio/video pads dynamically.
     // Payload carries the first elements of each branch's pre-linked chain.
     struct UriPadHelper {
         GstElement* videoIn;      // first element of the video chain
         GstElement* audioConvert;
+        GstElement* videoSink;
+        DecoderChoice* choice;
     };
-    auto* padData = new UriPadHelper{videoQueue, audioConvert};
+    auto* choice = new DecoderChoice;
+    g_object_set_data_full(G_OBJECT(uridecodebin), "airshow-decoder-choice", choice,
+                           [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
+    auto* padData = new UriPadHelper{videoQueue, audioConvert, videoSink, choice};
 
     struct UriPadAddedCallback {
-        static void callback(GstElement* /*decodebin*/, GstPad* pad, gpointer data) {
+        static void callback(GstElement* decodebin, GstPad* pad, gpointer data) {
             auto* payload = static_cast<UriPadHelper*>(data);
 
             // Determine pad type from caps
@@ -865,6 +989,8 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
             gst_caps_unref(padCaps);
 
             if (g_str_has_prefix(mediaType, "video/")) {
+                insertVideoTail(decodebin, payload->videoIn, payload->videoSink, "uri-videotail",
+                                payload->choice->vaDecoder, /*autoRotate=*/true);
                 GstPad* sinkPad = gst_element_get_static_pad(payload->videoIn, "sink");
                 if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
                     if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
@@ -933,7 +1059,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     m_uriContext = context;
 
     // Software decode only on V4L2 platforms — see skipV4l2VideoDecoder.
-    g_signal_connect(uridecodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), nullptr);
+    g_signal_connect(uridecodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), choice);
 
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
@@ -1147,8 +1273,10 @@ namespace {
 struct DecodebinLink {
     const char* mediaPrefix;
     GstElement* target;
+    GstElement* tailSink = nullptr;        // video: build the tail ahead of this sink
+    DecoderChoice* choice = nullptr;
 
-    static void onPadAdded(GstElement* /*decodebin*/, GstPad* pad, gpointer data) {
+    static void onPadAdded(GstElement* decodebin, GstPad* pad, gpointer data) {
         auto* self = static_cast<DecodebinLink*>(data);
         GstCaps* caps = gst_pad_get_current_caps(pad);
         if (!caps) caps = gst_pad_query_caps(pad, nullptr);
@@ -1157,6 +1285,9 @@ struct DecodebinLink {
             gst_structure_get_name(gst_caps_get_structure(caps, 0)), self->mediaPrefix);
         gst_caps_unref(caps);
         if (!matches) return;
+        if (self->tailSink)
+            insertVideoTail(decodebin, self->target, self->tailSink, "str-videotail",
+                            self->choice && self->choice->vaDecoder, /*autoRotate=*/false);
 
         GstPad* sinkPad = gst_element_get_static_pad(self->target, "sink");
         if (sinkPad && !GST_PAD_IS_LINKED(sinkPad) &&
@@ -1342,8 +1473,9 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     GstElement* h264parse   = gst_element_factory_make("h264parse",    "mir-h264parse");
 
     // Hardware decoder: VA-API, else avdec_h264 (same as AirPlay D-12)
+    bool gpuDecode = false;
     GstElement* videoDecode = makeH264Decoder("vaapidecodebin", "mir-videodecode",
-                                              "MediaPipeline::initMiracastPipeline");
+                                              "MediaPipeline::initMiracastPipeline", &gpuDecode);
 
     // Decoded frames waiting for RGBA conversion: keep only the newest two. If
     // conversion can't keep up (1080p on a Raspberry Pi), frames are skipped
@@ -1360,7 +1492,10 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     }
 
     GstElement* videoConvert = gst_element_factory_make("videoconvert", "mir-videoconvert");
-    useAllCores(videoConvert);
+    if (videoConvert) {
+        gst_object_unref(videoConvert);
+        videoConvert = makeVideoTail("mir-videotail", gpuDecode, /*autoRotate=*/false);
+    }
 
     // Screen mirroring: show frames as soon as they decode (same as AirPlay/Cast).
     // Clock-synced presentation drops or stalls frames from this live source.
@@ -1792,7 +1927,8 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     g_object_set(decodeQueue,
         "max-size-buffers", 2, "max-size-bytes", 0,
         "max-size-time", G_GUINT64_CONSTANT(0), "leaky", 2, nullptr);
-    useAllCores(videoConvert);
+    // videoConvert only stands in for the null check above: the real tail (convert +
+    // size cap, GPU or CPU to match the decoder) is built when the video pad appears.
     // The audio branch shares decodebin's streaming thread with video: never let
     // a full audio queue stall the picture.
     g_object_set(audioQueue, "leaky", 2, nullptr);
@@ -1808,10 +1944,10 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
             }), nullptr);
     }
 
-    gst_bin_add_many(GST_BIN(pipeline), srtsrc, decodebin, decodeQueue, videoConvert, videoSink,
+    gst_object_unref(videoConvert);
+    gst_bin_add_many(GST_BIN(pipeline), srtsrc, decodebin, decodeQueue, videoSink,
                      audioQueue, audioConvert, audioResample, audioSink, nullptr);
     if (!gst_element_link(srtsrc, decodebin) ||
-        !gst_element_link_many(decodeQueue, videoConvert, videoSink, nullptr) ||
         !gst_element_link_many(audioQueue, audioConvert, audioResample, audioSink, nullptr)) {
         g_warning("MediaPipeline::initStreamPipeline — failed to link elements");
         gst_object_unref(pipeline);
@@ -1821,10 +1957,13 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     // decodebin picks the decoders (hardware where available) and adds one pad per
     // elementary stream; route video and audio into the pre-linked branches.
     g_object_set(decodebin, "async-handling", FALSE, nullptr);
-    g_signal_connect(decodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), nullptr);
+    auto* streamChoice = new DecoderChoice;
+    g_object_set_data_full(G_OBJECT(decodebin), "airshow-decoder-choice", streamChoice,
+                           [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
+    g_signal_connect(decodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), streamChoice);
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
-                          new DecodebinLink{"video/", decodeQueue}, DecodebinLink::free,
-                          GConnectFlags(0));
+                          new DecodebinLink{"video/", decodeQueue, videoSink, streamChoice},
+                          DecodebinLink::free, GConnectFlags(0));
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
                           new DecodebinLink{"audio/", audioQueue}, DecodebinLink::free,
                           GConnectFlags(0));

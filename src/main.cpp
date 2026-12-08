@@ -148,9 +148,11 @@ static void checkRequiredPlugins() {
         }
     }
 
-    // Non-fatal: vaapidecodebin — hardware H.264 decode; avdec_h264 is the software fallback
-    if (!gst_registry_check_feature_version(gst_registry_get(), "vaapidecodebin", 1, 20, 0)) {
-        qWarning("GStreamer plugin 'vaapidecodebin' not found — Miracast will use avdec_h264 software decode");
+    // Non-fatal: hardware H.264 decode (vah264dec from the "va" plugin, or the older
+    // gst-vaapi vaapidecodebin); avdec_h264 is the software fallback
+    if (!gst_registry_check_feature_version(gst_registry_get(), "vah264dec", 1, 20, 0) &&
+        !gst_registry_check_feature_version(gst_registry_get(), "vaapidecodebin", 1, 20, 0)) {
+        qWarning("No hardware H.264 decoder (vah264dec / vaapidecodebin) found — Miracast will use avdec_h264 software decode");
     }
 
     // Non-fatal: Miracast sources may send AAC or LPCM audio (we advertise both)
@@ -331,6 +333,20 @@ int main(int argc, char* argv[]) {
         QStringLiteral("Forget a remembered device, by identifier or device name (as "
                        "--list-remembered shows), or all of them, then exit."),
         QStringLiteral("device|all")));
+    const QCommandLineOption maxResolutionOption(
+        QStringList{QStringLiteral("max-resolution")},
+        QStringLiteral("Largest video height shown, for every protocol, for this run: frames "
+                       "are scaled down to fit height*16/9 x height, keeping their shape. "
+                       "Default 1080; the video/maxResolution setting is used when this is "
+                       "not given."),
+        QStringLiteral("720|1080|1440|2160|none"));
+    parser.addOption(maxResolutionOption);
+    const QCommandLineOption noHwAccelOption(
+        QStringList{QStringLiteral("no-hw-accel")},
+        QStringLiteral("Don't use hardware video decoding or GPU conversion, in any protocol, "
+                       "for this run (the video/hardwareAcceleration setting turns it off "
+                       "permanently)."));
+    parser.addOption(noHwAccelOption);
     // Read by qml/main.qml; declared here so the parser accepts it
     parser.addOption({QStringLiteral("windowed"),
                       QStringLiteral("Run in a normal window instead of full screen.")});
@@ -365,6 +381,28 @@ int main(int argc, char* argv[]) {
 
     airshow::keepConfigHeader(&app);
     airshow::AppSettings settings;
+
+    // Video policy for every protocol: size cap and hardware acceleration
+    {
+        int maxHeight = settings.videoMaxHeight();
+        if (parser.isSet(maxResolutionOption)) {
+            maxHeight = airshow::AppSettings::parseVideoMaxHeight(parser.value(maxResolutionOption));
+            if (maxHeight < 0) {
+                qCritical("--max-resolution: '%s' is not a height like 720, 1080, 1440, 2160, "
+                          "or 'none'", qPrintable(parser.value(maxResolutionOption)));
+                return 2;
+            }
+        } else if (maxHeight < 0) {
+            qWarning("Unknown video/maxResolution — using 1080");
+            maxHeight = 1080;
+        }
+        const bool hw = settings.videoHardwareAcceleration() && !parser.isSet(noHwAccelOption);
+        airshow::MediaPipeline::setMaxVideoHeight(maxHeight);
+        airshow::MediaPipeline::setHardwareAcceleration(hw);
+        qInfo("Video: max height %s, hardware acceleration %s",
+              maxHeight > 0 ? qPrintable(QString::number(maxHeight)) : "unlimited",
+              hw ? "on" : "off");
+    }
 
     // Phase 7: SecurityManager — must outlive all protocol handlers.
     // Constructed after AppSettings (dependency injection) and before any handler.
@@ -570,8 +608,10 @@ int main(int argc, char* argv[]) {
             bool limit720 = maxRes == QLatin1String("720");
             if (maxRes == QLatin1String("auto")) {
 #if defined(Q_PROCESSOR_ARM)
-                limit720 = !gst_registry_check_feature_version(
-                    gst_registry_get(), "vaapidecodebin", 1, 20, 0);
+                limit720 = !(gst_registry_check_feature_version(
+                                 gst_registry_get(), "vah264dec", 1, 20, 0) ||
+                             gst_registry_check_feature_version(
+                                 gst_registry_get(), "vaapidecodebin", 1, 20, 0));
 #endif
             } else if (maxRes != QLatin1String("720") && maxRes != QLatin1String("1080")) {
                 qWarning("Unknown miracast/maxResolution '%s' — using 1080",

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
+#include <gst/app/gstappsrc.h>
 #include <atomic>
 #include <chrono>
 #include <set>
@@ -230,6 +231,123 @@ TEST_F(PipelineTest, test_cast_vp8_frames_render) {
     EXPECT_EQ(width.load(), 320);
     pipeline.stopCast();
     EXPECT_EQ(pipeline.castPipeline(), nullptr);
+}
+
+// Video policy (size cap, hardware acceleration) restored after each test below.
+struct VideoPolicyGuard {
+    ~VideoPolicyGuard() {
+        airshow::MediaPipeline::setMaxVideoHeight(1080);
+        airshow::MediaPipeline::setHardwareAcceleration(true);
+    }
+};
+
+// Push 4K H.264 access units (as AirPlay does) into the appsrc pipeline and return
+// the size of the RGBA images that come out; {0,0} if none arrive.
+static std::pair<int, int> airplay4kOutputSize() {
+    auto frames = encodeFrames(
+        "videotestsrc num-buffers=20 ! video/x-raw,width=3840,height=2160,framerate=30/1 "
+        "! x264enc tune=zerolatency key-int-max=5 ! video/x-h264,stream-format=byte-stream,"
+        "alignment=au,profile=high ! appsink name=out sync=false");
+    if (frames.size() < 10u) return {-1, -1};  // x264enc unavailable
+
+    std::atomic<int> rendered{0}, width{0}, height{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage img) {
+        width = img.width();
+        height = img.height();
+        ++rendered;
+    });
+    if (!pipeline.initAppsrcPipeline(nullptr)) return {0, 0};
+    pipeline.play();
+    for (const auto& f : frames) {
+        GstBuffer* buf = gst_buffer_new_memdup(f.bytes.data(), f.bytes.size());
+        if (!f.key) GST_BUFFER_FLAG_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT);
+        gst_app_src_push_buffer(GST_APP_SRC(pipeline.videoAppsrc()), buf);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    for (int i = 0; i < 500 && rendered < 5; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    pipeline.stop();
+    return rendered >= 5 ? std::pair<int, int>{width, height} : std::pair<int, int>{0, 0};
+}
+
+// AirPlay mirroring: H.264 comes out as RGBA images, fitted to the default cap
+// (1080p) with the 16:9 shape intact, whichever decoder is used.
+TEST_F(PipelineTest, test_airplay_h264_4k_fits_default_cap) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    VideoPolicyGuard guard;
+    auto [w, h] = airplay4kOutputSize();
+    ASSERT_NE(w, -1) << "x264enc unavailable?";
+    EXPECT_EQ(w, 1920);
+    EXPECT_EQ(h, 1080);
+}
+
+TEST_F(PipelineTest, test_video_max_height_applies) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    VideoPolicyGuard guard;
+    airshow::MediaPipeline::setMaxVideoHeight(720);
+    auto [w, h] = airplay4kOutputSize();
+    ASSERT_NE(w, -1) << "x264enc unavailable?";
+    EXPECT_EQ(w, 1280);
+    EXPECT_EQ(h, 720);
+
+    airshow::MediaPipeline::setMaxVideoHeight(0);  // no limit
+    std::tie(w, h) = airplay4kOutputSize();
+    EXPECT_EQ(w, 3840);
+    EXPECT_EQ(h, 2160);
+}
+
+// With hardware acceleration off the same size comes out of the software path.
+TEST_F(PipelineTest, test_hardware_acceleration_off_still_fits) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    VideoPolicyGuard guard;
+    airshow::MediaPipeline::setHardwareAcceleration(false);
+    auto [w, h] = airplay4kOutputSize();
+    ASSERT_NE(w, -1) << "x264enc unavailable?";
+    EXPECT_EQ(w, 1920);
+    EXPECT_EQ(h, 1080);
+}
+
+// DLNA / Cast URL playback of a phone video: a 4K clip tagged "rotate 90" comes out
+// upright (portrait) and fitted to the cap with its shape intact.
+TEST_F(PipelineTest, test_uri_rotated_4k_is_upright_and_fitted) {
+    VideoPolicyGuard guard;
+    const std::string path = std::string(g_get_tmp_dir()) + "/airshow-rot-test.mp4";
+    const std::string launch =
+        "videotestsrc num-buffers=30 ! video/x-raw,format=I420,width=3840,height=2160,framerate=30/1 "
+        "! x264enc tune=zerolatency ! video/x-h264,profile=high ! h264parse ! taginject tags=\"image-orientation=rotate-90\" "
+        "! mp4mux ! filesink location=" + path;
+    GstElement* gen = gst_parse_launch(launch.c_str(), nullptr);
+    ASSERT_NE(gen, nullptr);
+    gst_element_set_state(gen, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(gen);
+    GstMessage* msg = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND,
+        static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS;
+    if (msg) gst_message_unref(msg);
+    gst_object_unref(bus);
+    gst_element_set_state(gen, GST_STATE_NULL);
+    gst_object_unref(gen);
+    if (!ok) GTEST_SKIP() << "could not generate a rotated test clip";
+
+    std::atomic<int> rendered{0}, width{0}, height{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage img) {
+        width = img.width();
+        height = img.height();
+        ++rendered;
+    });
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setUri("file://" + path);
+    pipeline.playUri();
+    for (int i = 0; i < 500 && rendered < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    pipeline.stopUri();
+    std::remove(path.c_str());
+
+    ASSERT_GE(rendered.load(), 3);
+    EXPECT_EQ(width.load(), 1080) << "portrait after rotation, fitted to 1080 wide";
+    EXPECT_EQ(height.load(), 1920);
 }
 
 // Opus audio frames are accepted by the Cast audio branch without errors.
