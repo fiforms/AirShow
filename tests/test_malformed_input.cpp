@@ -415,7 +415,7 @@ TEST(AirShowFraming, ZeroLengthAndKeepaliveFramesAreHarmless) {
 // Length 0xFFFFFFF0: static_cast<int>(len) = -16, so header+len = 0. The loop in
 // handleStreamingData() removes 0 bytes and never makes progress: the Qt main
 // thread (UI, every other protocol) spins forever. One 16-byte packet, no auth.
-TEST(AirShowFraming, KnownBug_LengthNearUint32MaxHangsMainThread) {
+TEST(AirShowFraming, LengthNearUint32MaxHangsMainThread) {
     AirShowHandler handler(nullptr);
     ASSERT_TRUE(handler.start());
     AirShowClient c;
@@ -432,7 +432,7 @@ TEST(AirShowFraming, KnownBug_LengthNearUint32MaxHangsMainThread) {
 }
 
 // Length 0x80000000: header+len overflows int (UB) and goes negative.
-TEST(AirShowFraming, KnownBug_LengthWithHighBitSetIsNotRejected) {
+TEST(AirShowFraming, LengthWithHighBitSetIsNotRejected) {
     AirShowHandler handler(nullptr);
     ASSERT_TRUE(handler.start());
     AirShowClient c;
@@ -451,7 +451,7 @@ TEST(AirShowFraming, KnownBug_LengthWithHighBitSetIsNotRejected) {
 // Length 0x7FFFFFEF is "valid" today: the receiver waits for 2 GiB of payload,
 // buffering whatever arrives. A frame larger than any sane NAL unit must drop
 // the client instead.
-TEST(AirShowFraming, KnownBug_HugeDeclaredLengthIsBufferedWithoutLimit) {
+TEST(AirShowFraming, HugeDeclaredLengthIsBufferedWithoutLimit) {
     AirShowHandler handler(nullptr);
     ASSERT_TRUE(handler.start());
     AirShowClient c;
@@ -467,7 +467,7 @@ TEST(AirShowFraming, KnownBug_HugeDeclaredLengthIsBufferedWithoutLimit) {
     handler.stop();
 }
 
-TEST(AirShowHandshake, KnownBug_HelloWithoutNewlineIsBufferedWithoutLimit) {
+TEST(AirShowHandshake, HelloWithoutNewlineIsBufferedWithoutLimit) {
     AirShowHandler handler(nullptr);
     ASSERT_TRUE(handler.start());
     AirShowClient c;
@@ -501,7 +501,7 @@ TEST(AirShowHandshake, MalformedHelloDisconnects) {
 
 // The handler stores the SecurityManager but never asks it: with approval set
 // to "known devices only" and nothing trusted, a stranger still gets the screen.
-TEST(AirShowHandshake, KnownBug_SecurityManagerIsNeverConsulted) {
+TEST(AirShowHandshake, SecurityManagerIsNeverConsulted) {
     AppSettings settings;
     SecurityManager security(settings);
     security.setApprovalMode(SecurityManager::ApprovalMode::KnownOnly);
@@ -516,6 +516,24 @@ TEST(AirShowHandshake, KnownBug_SecurityManagerIsNeverConsulted) {
     const QByteArray reply = c.sock.readLine();
     EXPECT_FALSE(reply.contains("HELLO_ACK")) << "unapproved sender was admitted: " << reply.toStdString();
     handler.stop();
+}
+
+// An approved sender: mode "Settings" with requireApproval off decides without
+// a prompt, so the sender still gets HELLO_ACK.
+TEST(AirShowHandshake, ApprovedSenderStillGetsHelloAck) {
+    AppSettings settings;
+    settings.setRequireApproval(false);
+    SecurityManager security(settings);
+    security.setApprovalMode(SecurityManager::ApprovalMode::Settings);
+    AirShowHandler handler(nullptr);
+    handler.setSecurityManager(&security);
+    ASSERT_TRUE(handler.start());
+    AirShowClient c;
+    ASSERT_TRUE(c.connect());
+    ASSERT_TRUE(c.handshake());
+    EXPECT_TRUE(c.sock.readLine().contains("HELLO_ACK"));
+    handler.stop();
+    settings.setRequireApproval(true);  // restore the default for later tests
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
