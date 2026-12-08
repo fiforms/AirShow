@@ -1,4 +1,6 @@
 #pragma once
+#include <mutex>
+#include <utility>
 #include "protocol/ProtocolHandler.h"
 #include <atomic>
 #include <string>
@@ -87,8 +89,14 @@ private:
     SessionArbiter*   m_arbiter          = nullptr;
     std::string       m_deviceId;
     std::string       m_keyfilePath;
+    // Written on UxPlay's httpd thread (onReportClientRequest), read on its
+    // connection threads and cleared by stop() on the main thread: always go
+    // through setCurrentDevice()/currentDevice(), which hold m_deviceMutex.
+    mutable std::mutex m_deviceMutex;
     std::string       m_currentDeviceName;  // set by onReportClientRequest
     std::string       m_currentDeviceId;
+    void setCurrentDevice(std::string name, std::string id);
+    std::pair<std::string, std::string> currentDevice() const;   // {name, id}
     bool              m_running          = false;
     bool              m_audioCapsSet     = false;
     // Open RAOP connections. iOS often opens a second, short-lived socket (e.g. on

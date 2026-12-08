@@ -321,7 +321,18 @@ void AirPlayHandler::stop() {
     m_running       = false;
     m_audioCapsSet  = false;
     m_activeConnections = 0;
-    m_currentDeviceName.clear();
+    setCurrentDevice({}, {});
+}
+
+void AirPlayHandler::setCurrentDevice(std::string name, std::string id) {
+    std::lock_guard<std::mutex> lock(m_deviceMutex);
+    m_currentDeviceName = std::move(name);
+    m_currentDeviceId   = std::move(id);
+}
+
+std::pair<std::string, std::string> AirPlayHandler::currentDevice() const {
+    std::lock_guard<std::mutex> lock(m_deviceMutex);
+    return {m_currentDeviceName, m_currentDeviceId};
 }
 
 // ── Instance callback handlers ────────────────────────────────────────────────
@@ -420,36 +431,38 @@ void AirPlayHandler::onAudioGetFormat(unsigned char* ct, unsigned short* /*spf*/
 
 void AirPlayHandler::onReportClientRequest(char* deviceid, char* /*model*/,
                                            char* devicename, bool* admit) {
-    m_currentDeviceName = (devicename && *devicename) ? std::string(devicename) : "Unknown";
+    const std::string deviceName = (devicename && *devicename) ? std::string(devicename) : "Unknown";
+    const std::string deviceId   = (deviceid && *deviceid) ? std::string(deviceid) : deviceName;
+    setCurrentDevice(deviceName, deviceId);
 
     // Phase 7 (SEC-01): Check with SecurityManager before admitting connection.
     // Runs on UxPlay's RAOP thread — use synchronous checkConnection (QSemaphore blocking),
     // NOT checkConnectionAsync (which is only for the Qt main thread).
     if (admit) {
         if (m_securityManager) {
-            QString name = QString::fromStdString(m_currentDeviceName);
+            QString name = QString::fromStdString(deviceName);
             QString id   = (deviceid && *deviceid) ? QString::fromUtf8(deviceid) : name;
             *admit = m_securityManager->checkConnection(name, QStringLiteral("AirPlay"), id);
         } else {
             // Backward compatible: no SecurityManager → admit all (D-08)
             *admit = true;
         }
-        m_currentDeviceId = (deviceid && *deviceid) ? deviceid : m_currentDeviceName;
         // One screen: another protocol's session is replaced or this device refused
         if (*admit && m_arbiter)
             *admit = m_arbiter->admit(QStringLiteral("AirPlay"),
-                                      QString::fromStdString(m_currentDeviceId));
+                                      QString::fromStdString(deviceId));
     }
 }
 
 void AirPlayHandler::onConnectionInit() {
     const int active = ++m_activeConnections;
+    const auto [currentName, currentId] = currentDevice();
     g_message("AirPlayHandler::onConnectionInit — device='%s' active=%d bridge=%p",
-              m_currentDeviceName.c_str(), active, static_cast<void*>(m_connectionBridge));
+              currentName.c_str(), active, static_cast<void*>(m_connectionBridge));
     // Update HUD thread-safely via Qt queued connection (D-10)
     if (m_connectionBridge) {
-        QString deviceName = QString::fromStdString(m_currentDeviceName);
-        QString deviceId   = QString::fromStdString(m_currentDeviceId);
+        QString deviceName = QString::fromStdString(currentName);
+        QString deviceId   = QString::fromStdString(currentId);
         QMetaObject::invokeMethod(m_connectionBridge, [this, deviceName, deviceId]() {
             g_message("AirPlayHandler::onConnectionInit — setConnected(true) firing on main thread");
             if (m_arbiter) m_arbiter->started(QStringLiteral("AirPlay"), deviceName, deviceId);

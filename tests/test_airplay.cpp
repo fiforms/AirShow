@@ -2,7 +2,10 @@
 #include "protocol/AirPlayHandler.h"
 #include "ui/ConnectionBridge.h"
 #include <dnssd.h>
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -21,6 +24,33 @@ TEST(AirPlayHandlerTest, StopWithoutStart) {
     airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "/tmp/test_airplay.key");
     handler.stop();  // Should not crash
     EXPECT_FALSE(handler.isRunning());
+}
+
+// Security review finding 17: the current device's name and id are written on the
+// httpd thread and read on connection threads while stop() clears them. Meant to
+// be run under TSan (or ASan, where a torn std::string shows up as a crash).
+TEST(AirPlayHandlerTest, DeviceNameIsSafeAcrossThreads) {
+    airshow::AirPlayHandler handler(nullptr, nullptr, "AA:BB:CC:DD:EE:FF", "/tmp/test_airplay.key");
+    std::atomic<bool> go{true};
+    std::thread httpd([&] {
+        char id[] = "00:11:22:33:44:55";
+        char model[] = "iPhone";
+        char longName[] = "A fairly long device name that does not fit a small string buffer 0123456789";
+        bool admit = false;
+        for (int i = 0; go; ++i) {
+            char shortName[] = "x";
+            handler.onReportClientRequest(id, model, (i & 1) ? longName : shortName, &admit);
+        }
+    });
+    std::thread conn([&] {
+        while (go) { handler.onConnectionInit(); handler.onConnectionDestroy(); }
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (std::chrono::steady_clock::now() < until) handler.stop();
+    go = false;
+    httpd.join();
+    conn.join();
+    SUCCEED();
 }
 
 // Test that setMediaPipeline stores the pipeline pointer (verifies the critical
