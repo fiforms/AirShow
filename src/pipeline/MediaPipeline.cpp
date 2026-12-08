@@ -72,6 +72,9 @@ GstElement* makeAudioSink(const char* name) {
 }  // namespace
 
 namespace {
+// Longest side of URI-playback video frames handed to the display (see vapostproc).
+constexpr int kMaxUriVideoDim = 1920;
+
 // H.264 decoder for live mirroring: VA-API hardware decode (Intel/AMD GPUs;
 // vaapiFactory is the element the caller prefers), else software.
 //
@@ -727,12 +730,36 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
     GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
-    // Honour the file's rotation metadata (phone video): "auto" follows the
-    // image-orientation tag the demuxer sends. Optional: without videoflip the
-    // video still plays, just unrotated.
-    GstElement* videoFlip    = gst_element_factory_make("videoflip",     "uri-videoflip");
-    if (videoFlip) g_object_set(videoFlip, "video-direction", 8 /* auto */, nullptr);
-    else g_warning("MediaPipeline::initUriPipeline — videoflip missing, rotation metadata ignored");
+    // Rotation metadata (phone video) and the conversion to RGBA for the appsink.
+    // Preferred: vapostproc does rotation, RGBA conversion and a downscale to
+    // fit kMaxUriVideoDim on the GPU, so only display-sized frames are copied to
+    // the CPU. Measured on 4K/60 HEVC (120 Mbit/s, rotated) on a Renoir iGPU:
+    // videoflip ! videoconvert = 2.6x too slow for real time at 96% CPU;
+    // vapostproc = real time at ~30% CPU. Fallback: CPU videoflip (follows the
+    // image-orientation tag) ! videoconvert.
+    GstElement* videoPost = gst_element_factory_make("vapostproc", "uri-videopost");
+    GstElement* postCaps  = nullptr;
+    GstElement* videoFlip = nullptr;
+    if (videoPost) {
+        g_object_set(videoPost, "video-direction", 8 /* auto */, nullptr);
+        postCaps = gst_element_factory_make("capsfilter", "uri-videopostcaps");
+        if (postCaps) {
+            const std::string capsStr = "video/x-raw,format=RGBA,width=[1," +
+                std::to_string(kMaxUriVideoDim) + "],height=[1," +
+                std::to_string(kMaxUriVideoDim) + "]";
+            GstCaps* c = gst_caps_from_string(capsStr.c_str());
+            g_object_set(postCaps, "caps", c, nullptr);
+            gst_caps_unref(c);
+        } else {
+            gst_object_unref(videoPost);
+            videoPost = nullptr;
+        }
+    }
+    if (!videoPost) {
+        videoFlip = gst_element_factory_make("videoflip", "uri-videoflip");
+        if (videoFlip) g_object_set(videoFlip, "video-direction", 8 /* auto */, nullptr);
+        else g_warning("MediaPipeline::initUriPipeline — no vapostproc or videoflip, rotation metadata ignored");
+    }
     useAllCores(videoConvert);
     if (live && videoQueue) {
         g_object_set(videoQueue,
@@ -794,6 +821,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         audioConvert, audioResample, volume, audioSink,
         nullptr);
     if (videoFlip) gst_bin_add(GST_BIN(pipeline), videoFlip);
+    if (videoPost) gst_bin_add_many(GST_BIN(pipeline), videoPost, postCaps, nullptr);
 
     // Pre-link the static parts of audio chain: audioconvert ! audioresample ! volume ! autoaudiosink
     // These are linked now; uridecodebin audio pad will link to audioconvert's sink in pad-added
@@ -804,7 +832,9 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     }
 
     // Pre-link video chain: queue ! videoconvert ! videosink
-    const bool videoLinked = videoFlip
+    const bool videoLinked = videoPost
+        ? gst_element_link_many(videoQueue, videoPost, postCaps, videoSink, nullptr)
+        : videoFlip
         ? gst_element_link_many(videoQueue, videoFlip, videoConvert, videoSink, nullptr)
         : gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr);
     if (!videoLinked) {
