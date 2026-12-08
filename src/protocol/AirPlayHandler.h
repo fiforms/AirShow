@@ -97,8 +97,8 @@ private:
     std::string       m_currentDeviceId;
     void setCurrentDevice(std::string name, std::string id);
     std::pair<std::string, std::string> currentDevice() const;   // {name, id}
-    bool              m_running          = false;
-    bool              m_audioCapsSet     = false;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_audioCapsSet{false};   // written by stop() and both callback threads
     // Open RAOP connections. iOS often opens a second, short-lived socket (e.g. on
     // another IPv6 address) alongside the real session; only the last close ends it.
     std::atomic<int>  m_activeConnections{0};
