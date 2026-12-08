@@ -77,10 +77,15 @@ public:
     // address): an earlier trust entry is not honoured, and approval is not
     // stored. The caller keeps the approval for as long as its own session lasts.
     // (--approval known-only still admits entries already in the trusted list.)
+    //
+    // forcePrompt=true asks even when the requireApproval setting is off, for
+    // connections that have no other protection (--approval known-only still
+    // rejects without asking).
     bool checkConnection(const QString& deviceName,
                          const QString& protocol,
                          const QString& deviceIdentifier,
-                         bool remember = true);
+                         bool remember = true,
+                         bool forcePrompt = false);
 
     // Alias used in tests to distinguish the sync variant explicitly.
     bool checkConnectionSync(const QString& deviceName,
@@ -162,7 +167,8 @@ private:
     std::optional<bool> decideWithoutPrompt(const QString& deviceName,
                                             const QString& protocol,
                                             const QString& deviceIdentifier,
-                                            bool remember = true) const;
+                                            bool remember = true,
+                                            bool forcePrompt = false) const;
 
     // Both maps are Qt-thread-only (accessed only inside invokeMethod lambdas
     // and resolveApproval). The semaphore in each ApprovalRequest acts as the

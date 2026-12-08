@@ -130,9 +130,11 @@ bool SecurityManager::isTrusted(const QString& deviceIdentifier) const {
 std::optional<bool> SecurityManager::decideWithoutPrompt(const QString& deviceName,
                                                          const QString& protocol,
                                                          const QString& deviceIdentifier,
-                                                         bool remember) const {
+                                                         bool remember,
+                                                         bool forcePrompt) const {
     // Approval disabled (and not overridden for this run) — allow all local connections
-    if (m_approvalMode == ApprovalMode::Settings && !m_settings.requireApproval()) {
+    if (!forcePrompt && m_approvalMode == ApprovalMode::Settings &&
+        !m_settings.requireApproval()) {
         return true;
     }
     // Already trusted — skip prompt
@@ -151,8 +153,10 @@ std::optional<bool> SecurityManager::decideWithoutPrompt(const QString& deviceNa
 bool SecurityManager::checkConnection(const QString& deviceName,
                                       const QString& protocol,
                                       const QString& deviceIdentifier,
-                                      bool remember) {
-    if (const auto decided = decideWithoutPrompt(deviceName, protocol, deviceIdentifier, remember)) {
+                                      bool remember,
+                                      bool forcePrompt) {
+    if (const auto decided = decideWithoutPrompt(deviceName, protocol, deviceIdentifier, remember,
+                                                 forcePrompt)) {
         return *decided;
     }
     if (m_stopping) return false;

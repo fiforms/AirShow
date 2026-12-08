@@ -61,7 +61,7 @@ Which protocols run. See *Choosing protocols* in the [README](../README.md#choos
 
 ## `[stream]`
 
-SRT and RIST stream receiving, off until set up. The keys (`srtListenPort`, `srtUrl`, `srtPassphrase`, `srtKeyLength`, `srtStreamId`, `srtLatency`, `ristListenPort`, `ristUrl`, `ristProfile`, `ristSecret`, `ristAesType`, `ristLatency`) are described on the [SRT and RIST streams](streams.md) page.
+SRT and RIST stream receiving, off until set up. The keys (`srtListenPort`, `srtUrl`, `srtPassphrase`, `srtKeyLength`, `srtStreamId`, `srtLatency`, `ristListenPort`, `ristUrl`, `ristProfile`, `ristSecret`, `ristAesType`, `ristLatency`, `ristMulticastGroup`, `ristMulticastInterface`, `ristMulticastSources`) are described on the [SRT and RIST streams](streams.md) page.
 
 ## Written by AirShow
 

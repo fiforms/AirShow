@@ -688,6 +688,7 @@ int main(int argc, char* argv[]) {
         auto streamHandler = std::make_unique<airshow::StreamHandler>(window.connectionBridge());
         streamHandler->setConfig(airshow::StreamHandler::configFrom(settings));
         streamHandler->setArbiter(&sessionArbiter);
+        streamHandler->setSecurityManager(&securityManager);
         protocolManager.addHandler(std::move(streamHandler));
     }
 

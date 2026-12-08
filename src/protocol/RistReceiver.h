@@ -28,6 +28,12 @@ public:
         std::string secret;            // pre-shared key passphrase; empty = unencrypted
         int         aesType = 128;     // 128 or 256, with a secret
         int         latencyMs = 1000;  // recovery buffer: how long lost packets can be recovered
+        // Listener only: join this multicast group (IPv4 224.0.0.0/4 or IPv6 ff00::/8)
+        // instead of waiting on a unicast address. Multicast has no handshake, so who
+        // may send must be decided in onPeerConnecting.
+        std::string multicastGroup;
+        // Interface (name or local address) to join the group on; empty = the default route
+        std::string multicastInterface;
     };
     struct Callbacks {
         // Received payload bytes (valid only during the call)
@@ -45,6 +51,9 @@ public:
 
     // False in a build without librist: start() then always fails
     static bool available();
+
+    // Whether text is a multicast group address (IPv4 or IPv6)
+    static bool isMulticastAddress(const std::string& text);
 
     // Error text if config can't be used ("" = fine)
     static std::string validate(const Config& config);

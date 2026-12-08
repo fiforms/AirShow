@@ -130,6 +130,18 @@ public:
     int ristAesType() const;
     // Recovery buffer in ms (librist's own default is 1000). Default 300. Key: "stream/ristLatency"
     int ristLatency() const;
+    // Receive a multicast stream: join this group (224.0.0.0/4 or ff00::/8) on the
+    // ristListenPort. Multicast has no handshake, so anyone who can send to the group
+    // could reach the screen: a sender is accepted only if its address is in
+    // ristMulticastSources, otherwise the user is asked. Ignored without
+    // ristListenPort. Key: "stream/ristMulticastGroup"
+    QString ristMulticastGroup() const;
+    // Network interface (name or address) to join the group on; empty = the default
+    // route. Key: "stream/ristMulticastInterface"
+    QString ristMulticastInterface() const;
+    // Senders accepted without asking: addresses or CIDR ranges, separated by commas
+    // or spaces. Key: "stream/ristMulticastSources"
+    QStringList ristMulticastSources() const;
 
     // --- Security settings (Phase 7 / D-11) ------------------------------
 
