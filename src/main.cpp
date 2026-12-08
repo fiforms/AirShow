@@ -256,6 +256,13 @@ int main(int argc, char* argv[]) {
                        "for this run (Linux). To turn it off permanently, set "
                        "wifiDirectBeacon=false under [miracast] in the settings file."));
     parser.addOption(noBeaconOption);
+    const QCommandLineOption keepWifiOption(
+        QStringList{QStringLiteral("keep-wifi")},
+        QStringLiteral("Don't disconnect Wi-Fi while an Android phone connects over Wi-Fi "
+                       "Direct, for this run (Linux). Casting from Android may then fail. "
+                       "Default is auto; set dropWifi=always|never|auto under [miracast] "
+                       "in the settings file."));
+    parser.addOption(keepWifiOption);
     const QCommandLineOption sessionStartOption(
         QStringList{QStringLiteral("on-session-start")},
         QStringLiteral("Shell command to run when someone starts mirroring (or an "
@@ -353,6 +360,9 @@ int main(int argc, char* argv[]) {
     airshow::DiscoveryManager discovery(&settings);
     discovery.setWifiDirectBeaconEnabled(settings.wifiDirectBeacon() &&
                                          !parser.isSet(noBeaconOption));
+    discovery.setWifiDirectDropStation(parser.isSet(keepWifiOption)
+                                           ? QStringLiteral("never")
+                                           : settings.dropWifiForWifiDirect());
     if (!discovery.start()) {
         qWarning("Discovery failed to start — receiver will not appear in device pickers");
     }

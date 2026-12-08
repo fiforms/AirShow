@@ -53,6 +53,16 @@ void AppSettings::setWifiDirectBeacon(bool v) {
     s.sync();
 }
 
+QString AppSettings::dropWifiForWifiDirect() const {
+    QSettings s;
+    return s.value(QStringLiteral("miracast/dropWifi"), QStringLiteral("auto")).toString();
+}
+
+void AppSettings::setDropWifiForWifiDirect(const QString& v) {
+    QSettings s;
+    s.setValue(QStringLiteral("miracast/dropWifi"), v);
+}
+
 QString AppSettings::miracastMaxResolution() const {
     QSettings s;
     return s.value(QStringLiteral("miracast/maxResolution"), QStringLiteral("auto"))

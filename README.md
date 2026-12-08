@@ -85,6 +85,12 @@ It needs the same Wi-Fi adapter support and `netdev` permission as Win+K discove
 - **NetworkManager** (the default on Debian, Ubuntu and Raspberry Pi OS) has to create the link, because it removes Wi-Fi Direct links it didn't create itself. AirShow asks it for a temporary connection that is never saved. This needs NetworkManager's permission to control the network, which an active local session has by default (a desktop login, or a kiosk unit with `PAMName=login`), and Debian's rule for `netdev` members in such a session. Without NetworkManager, AirShow connects through wpa_supplicant directly, but something else has to set up the link's address.
 - The Wi-Fi Direct link shares the adapter with your normal connection. On a Raspberry Pi 4 both run side by side on the built-in Wi-Fi.
 - **Adapter support varies (YMMV).** Android Miracast is tested working on Linux. On a Raspberry Pi it works while the Pi stays connected to Wi-Fi. On at least one laptop Wi-Fi card, running the Wi-Fi Direct link at the same time as a normal connection crashed the card's driver; there it only works with the normal Wi-Fi connection disconnected first. If your Wi-Fi drops or the driver crashes when a phone connects, disconnect from your Wi-Fi network (use Ethernet if you need a network) before casting.
+- **Dropping Wi-Fi for you.** With NetworkManager, AirShow can disconnect the Wi-Fi network while a phone's link forms and reconnect it afterwards (the network is gone for the length of the session; on a Pi reached over Wi-Fi, so is your SSH session). The `dropWifi` setting controls it: `auto` (default) leaves Wi-Fi alone until a phone's link has failed while Wi-Fi was connected, then disconnects for the next attempt, so the first try on such an adapter fails and you cast again. `always` disconnects every time; `never` never does. `--keep-wifi` means `never` for one run.
+
+  ```ini
+  [miracast]
+  dropWifi=always
+  ```
 
 **Wi-Fi power saving** makes the stream arrive in bursts with lost packets: the picture tears and the phone reports an unstable connection. The Debian package installs a udev rule (`/usr/lib/udev/rules.d/60-airshow-wifi-direct.rules`, needs `iw`) that turns power saving off on Wi-Fi Direct links only, so it costs no battery while nobody is casting. On a kiosk that is always plugged in, also turn it off for the normal connection. With NetworkManager, put this in `/etc/NetworkManager/conf.d/90-wifi-powersave-off.conf`:
 
