@@ -688,7 +688,7 @@ TEST(CastApproval, KnownBug_HeldMessagesAreUnbounded) {
 
 // One RTP packet per frame, each declaring max packet id 0xFFFE, makes the
 // receiver allocate 65 535 QByteArrays + flags per frame, for 120 frames ahead.
-TEST(CastStreaming, KnownBug_MaxPacketIdDrivesUnboundedAllocation) {
+TEST(CastStreaming, MaxPacketIdDrivesUnboundedAllocation) {
     cast::CastStream s;
     s.kind = cast::CastStream::Kind::Video;
     s.codec = "vp8";
@@ -720,6 +720,68 @@ TEST(CastStreaming, KnownBug_MaxPacketIdDrivesUnboundedAllocation) {
     const size_t grown = heapInUse() - before;
     EXPECT_LT(grown, size_t(32) << 20)
         << "120 packets (~2.4 KB) made the receiver allocate " << (grown >> 20) << " MiB";
+    rx.stop();
+}
+
+// The largest legal max packet id on every frame still has to fit the per-stream
+// budget: 120 frames x 4096 packets of bookkeeping must stay bounded.
+TEST(CastStreaming, LargestAllowedPacketCountStaysWithinBudget) {
+    cast::CastStream s;
+    s.kind = cast::CastStream::Kind::Video;
+    s.codec = "vp8";
+    s.senderSsrc = 0x1234;
+    s.rtpPayloadType = 96;
+    s.rtpTimebase = 90000;
+    cast::CastStreamingReceiver rx;
+    rx.setExpectedSender(QHostAddress::LocalHost);
+    ASSERT_TRUE(rx.start({s}));
+    QUdpSocket tx;
+    const size_t before = heapInUse();
+    for (uint32_t frame = 0; frame < 120; ++frame) {
+        QByteArray p;
+        p.append(char(0x80));
+        p.append(char(96));
+        put16(p, uint16_t(frame));
+        put32(p, frame * 3000);
+        put32(p, s.senderSsrc);
+        p.append(char(0x00));
+        p.append(char(frame & 0xFF));
+        put16(p, 0);
+        put16(p, 4095);
+        p.append(QByteArray(1000, 'x'));
+        tx.writeDatagram(p, QHostAddress::LocalHost, rx.localPort());
+        if (frame % 10 == 0) spinFor(5);
+    }
+    spinFor(300);
+    EXPECT_LT(heapInUse() - before, size_t(48) << 20);
+    rx.stop();
+}
+
+// A declared max packet id of 4096 or more is refused outright.
+TEST(CastStreaming, MaxPacketIdAboveLimitIsDropped) {
+    cast::CastStream s;
+    s.kind = cast::CastStream::Kind::Video;
+    s.codec = "vp8";
+    s.senderSsrc = 0x1234;
+    s.rtpPayloadType = 96;
+    s.rtpTimebase = 90000;
+    cast::CastStreamingReceiver rx;
+    rx.setExpectedSender(QHostAddress::LocalHost);
+    ASSERT_TRUE(rx.start({s}));
+    QUdpSocket tx;
+    spinFor(50);
+    const size_t before = heapInUse();
+    for (uint32_t frame = 0; frame < 100; ++frame) {
+        QByteArray p;
+        p.append(char(0x80)); p.append(char(96));
+        put16(p, uint16_t(frame)); put32(p, 0); put32(p, s.senderSsrc);
+        p.append(char(0x00)); p.append(char(frame & 0xFF));
+        put16(p, 0); put16(p, 4096);
+        p.append("x");
+        tx.writeDatagram(p, QHostAddress::LocalHost, rx.localPort());
+    }
+    spinFor(300);
+    EXPECT_LT(heapInUse() - before, size_t(2) << 20);
     rx.stop();
 }
 
