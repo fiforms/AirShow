@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 #include "pipeline/MediaPipeline.h"
+#include "protocol/MediaUriPolicy.h"
 #include "pipeline/DecoderInfo.h"
 
 // Headless CI machines (e.g. the Windows runner) have no audio output device, so
@@ -508,6 +509,33 @@ TEST_F(PipelineTest, volume_and_mute_reads_survive_uri_pipeline_rebuilds) {
     reader.join();
     pipeline.stop();
     EXPECT_DOUBLE_EQ(pipeline.getVolume(), 1.0);
+}
+
+// ── Sender-supplied media URIs (security review finding 14) ─────────────────
+TEST(MediaUriPolicy, AllowsHttpHttpsRtspOnOtherHosts) {
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("http://192.168.1.5:8200/MediaItems/1.mp4"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("HTTPS://media.example.com/a%20b.mkv?x=1"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("rtsp://10.0.0.9/stream"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("http://[fde8::1]:8010/x"));
+}
+
+TEST(MediaUriPolicy, RefusesLocalFilesAndOtherSchemes) {
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("file:///etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("file://localhost/etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("/etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("ftp://10.0.0.2/a.mp4"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("v4l2:///dev/video0"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http:///nohost"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri(""));
+}
+
+TEST(MediaUriPolicy, RefusesLoopback) {
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.0.0.1:631/admin"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.1.2.3/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://localhost:8080/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://[::1]/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://0.0.0.0/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://[::ffff:127.0.0.1]/"));
 }
 
 // ── URI pipeline: repeated no-more-pads (security review finding 10) ─────────

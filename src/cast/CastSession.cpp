@@ -6,6 +6,7 @@
 #include "cast/CastReceiverHost.h"
 #include "cast/CastStreamingOffer.h"
 #include "cast/CastStreamingReceiver.h"
+#include "protocol/MediaUriPolicy.h"
 
 // Generated protobuf headers (from cast_channel.proto via protobuf_generate_cpp)
 #include "cast_channel.pb.h"
@@ -511,7 +512,11 @@ void CastSession::onMedia(const CastMessage& msg) {
         m_mediaStart     = json.value(QStringLiteral("currentTime")).toDouble(0.0);
         const QPointer<CastSession> self(this);
         const int id = m_mediaSessionId;
-        const bool started = m_host && m_host->playUrl(contentId, live, m_mediaStart,
+        // The sender picks the URL: no file://, no loopback.
+        const bool allowed = airshow::isAllowedRemoteMediaUri(contentId.toStdString());
+        if (!allowed)
+            qWarning("CastSession: refusing LOAD with a disallowed scheme or host");
+        const bool started = allowed && m_host && m_host->playUrl(contentId, live, m_mediaStart,
             [self, id](bool error) { if (self) self->onMediaEnded(id, error); });
         m_urlPlaying = started;
         m_playClock.start();

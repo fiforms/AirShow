@@ -1,4 +1,5 @@
 #include "protocol/DlnaHandler.h"
+#include "protocol/MediaUriPolicy.h"
 #include "ui/ConnectionBridge.h"
 #include "protocol/SessionArbiter.h"
 #include "pipeline/MediaPipeline.h"
@@ -438,6 +439,12 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
     IXML_Document* actionDoc = UpnpActionRequest_get_ActionRequest(actionReq);
     std::string uri      = getArgValue(actionDoc, "CurrentURI");
     std::string metadata = getArgValue(actionDoc, "CurrentURIMetaData");
+
+    // The sender picks the URI: no file://, no loopback (empty clears it).
+    if (!uri.empty() && !isAllowedRemoteMediaUri(uri)) {
+        qWarning("DlnaHandler: refusing media URI with a disallowed scheme or host");
+        return 716;  // Resource not found
+    }
 
     // Store URI and state under mutex before queuing pipeline work
     {

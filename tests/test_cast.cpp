@@ -919,6 +919,19 @@ TEST(CastReceiverTest, StandaloneHostAuthAndApproval) {
     ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
     EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED");
 
+    // A local file or loopback URL is refused before the host is asked (finding 14).
+    host.playOk = true;
+    const size_t playedBefore = host.played.size();
+    for (const char* bad : {"file:///etc/passwd", "http://127.0.0.1:631/admin"}) {
+        got.clear();
+        const QByteArray body = QByteArray(R"({"type":"LOAD","requestId":8,"media":{"contentId":")") +
+                                bad + R"("}})";
+        sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media", body.constData()));
+        ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+        EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED") << bad;
+    }
+    EXPECT_EQ(host.played.size(), playedBefore) << "the host was asked to play a refused URL";
+
     sock.disconnectFromHost();
     ASSERT_TRUE(spinUntil([&] { return host.connected == 0; }));
 
