@@ -139,7 +139,7 @@ AirShow shows one stream at a time. What happens when another sender starts whil
 | `replace` (default) | …ends the one on screen and takes over, once it has been approved. |
 | `reject` | …is refused; the one on screen carries on. |
 
-The device that is already showing is never "another": a DLNA controller sending its next video, a Cast sender loading another, a Miracast source reconnecting all just continue. A refused sender sees what its protocol says for "busy": AirPlay `409 Conflict`, DLNA error 715, Miracast and Cast a closed connection.
+The device that is already showing is never "another": a DLNA controller sending its next video, a Cast sender loading another, a Miracast source reconnecting all just continue. A refused sender is turned away the way its protocol does it: DLNA answers error 715 (content busy), AirPlay and Miracast refuse the connection, Cast and AirShow close it.
 
 Set it in the config file (`[receiver]`, see [docs/configuration.md](docs/configuration.md)):
 
