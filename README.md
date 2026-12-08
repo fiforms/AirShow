@@ -62,15 +62,44 @@ At startup AirShow logs either `WifiDirectBeacon: discoverable in Windows Connec
 
 **Turning it off.**
 
-- For one run: start AirShow with `--no-beacon`.
+- For one run: start AirShow with `--disable wifi-direct` (see [Choosing protocols](#choosing-protocols)).
 - Permanently: add this to the settings file (`~/.config/AirShow/AirShow.conf`):
 
   ```ini
-  [miracast]
-  wifiDirectBeacon=false
+  [protocols]
+  wifi-direct=false
   ```
 
+  The older `--no-beacon` switch and `wifiDirectBeacon=false` under `[miracast]` still work but are **deprecated**; use the forms above.
+
 With the beacon off, AirShow does not touch wpa_supplicant, won't appear in Win+K, and doesn't accept Android connections. AirPlay, Cast and DLNA are unaffected.
+
+### Choosing protocols
+
+Each protocol can be switched on or off. A disabled protocol is not advertised, its handler is not started and its port is not opened. The names are `airplay`, `cast`, `dlna`, `miracast` (Windows, over the network), `wifi-direct` (the Win+K beacon and Android phones; carries Miracast, so it needs `miracast`) and `airshow`.
+
+There are two policies for protocols you don't mention:
+
+- **`open`** (default): everything is on, including protocols added in later versions, unless you disable it.
+- **`closed`**: everything is off unless you enable it. Only the protocols you list run, so an upgrade never turns anything new on.
+
+Set the policy and the exceptions in the settings file (`~/.config/AirShow/AirShow.conf`):
+
+```ini
+[protocols]
+policy=closed
+airplay=true
+cast=true
+```
+
+or on the command line, which overrides the settings file for that run. `--enable` and `--disable` take comma-separated names and can be repeated:
+
+```
+airshow --disable miracast,dlna              # open policy minus two protocols
+airshow --policy closed --enable airplay     # only AirPlay
+```
+
+If a name is in both lists, disabling wins. An unknown name is an error, so a typo can't leave a protocol on by accident. AirShow logs which protocols are on at startup.
 
 ### Android (Wi-Fi Direct)
 
@@ -249,7 +278,7 @@ AirShow includes three security layers:
 
 - **Google Cast authentication** uses precomputed RSA signatures from AirReceiver (via shanocast). They cover through ~2027-12-21 and cannot be regenerated; Google may also revoke them at any time. Android "Cast screen" is not expected to work with these credentials.
 - **Google Cast media** uses AirShow's own Cast Streaming receiver (`src/cast/CastStreamingReceiver`): RTP + AES-128-CTR + RTCP feedback, VP8/VP9/H.264 video and Opus audio. Not yet verified against a real Chrome sender.
-- **Miracast** from Windows streams over the existing network (MS-MICE); from Android it streams over Wi-Fi Direct. Both need the Wi-Fi Direct beacon (Linux only, on by default, `--no-beacon` turns it off; see [Miracast discovery](#miracast-discovery-linux)). On macOS and Windows receivers, AirShow does not appear in Win+K and doesn't accept Android connections.
+- **Miracast** from Windows streams over the existing network (MS-MICE); from Android it streams over Wi-Fi Direct. Both need the Wi-Fi Direct beacon (Linux only, on by default, `--disable wifi-direct` turns it off; see [Miracast discovery](#miracast-discovery-linux)). On macOS and Windows receivers, AirShow does not appear in Win+K and doesn't accept Android connections.
 - **Android Miracast** support varies by OEM: tested with Samsung Smart View. Only push-button pairing is supported; AirShow has to be the Wi-Fi Direct client (the phone the group owner), which is what phones choose. Video is decoded in software on a Raspberry Pi (its V4L2 hardware decoder is slower here, because AirShow copies every frame on the CPU), which limits it to 720p. Some laptop Wi-Fi drivers crash if the Wi-Fi Direct link runs alongside a normal Wi-Fi connection; disconnect from Wi-Fi first (see [Android](#android-wi-fi-direct)).
 - **HDCP content** (Netflix, Disney+, etc.) is blocked at the protocol level by DRM --- this is not a bug.
 

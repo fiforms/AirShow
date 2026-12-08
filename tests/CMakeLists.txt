@@ -104,6 +104,7 @@ add_executable(test_airplay
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/DiscoveryManager.cpp
+  ${CMAKE_SOURCE_DIR}/src/settings/ProtocolPolicy.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/WifiDirectBeacon.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/CastCredentials.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastAuth.cpp
@@ -305,3 +306,12 @@ add_executable(test_quit_keys
 target_include_directories(test_quit_keys PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_quit_keys PRIVATE GTest::gtest_main Qt6::Core Qt6::Gui)
 gtest_discover_tests(test_quit_keys TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
+
+# ProtocolPolicy — which protocols are enabled (--enable / --disable / --policy)
+add_executable(test_protocol_policy
+  test_protocol_policy.cpp
+  ${CMAKE_SOURCE_DIR}/src/settings/ProtocolPolicy.cpp
+)
+target_include_directories(test_protocol_policy PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_protocol_policy PRIVATE GTest::gtest_main Qt6::Core)
+gtest_discover_tests(test_protocol_policy TEST_SUFFIX "" PROPERTIES TIMEOUT 30)

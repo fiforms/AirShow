@@ -1,6 +1,7 @@
 #include "discovery/DiscoveryManager.h"
 #include "discovery/ServiceAdvertiser.h"
 #include "discovery/WifiDirectBeacon.h"
+#include "settings/ProtocolPolicy.h"
 #include "settings/AppSettings.h"
 #include "protocol/CastCredentials.h"
 #include <QDateTime>
@@ -65,6 +66,10 @@ void DiscoveryManager::setWifiDirectSourceHandler(
     m_wifiDirect->setSourceHandler(std::move(handler));
 }
 
+bool DiscoveryManager::protocolEnabled(const char* name) const {
+    return !m_policy || m_policy->isEnabled(QString::fromLatin1(name));
+}
+
 bool DiscoveryManager::start() {
     if (!m_advertiser) {
         g_warning("DiscoveryManager: no ServiceAdvertiser available on this platform");
@@ -94,7 +99,8 @@ bool DiscoveryManager::start() {
         {"pw",       pinEnabled ? "true" : "false"},
         {"flags",    "0x4"},
     };
-    m_advertiser->advertise("_airplay._tcp", name, kAirPlayPort, airplayTxt);
+    if (protocolEnabled("airplay"))
+        m_advertiser->advertise("_airplay._tcp", name, kAirPlayPort, airplayTxt);
 
     // --- _raop._tcp (DISC-01 — iOS audio/legacy discovery) ---
     // Service name format for RAOP: "<MAC>@<ReceiverName>"
@@ -116,7 +122,8 @@ bool DiscoveryManager::start() {
         {"pk",      pkPlaceholder},
         {"ft",      "0x5A7FFEE6,0x1E"},
     };
-    m_advertiser->advertise("_raop._tcp", raopName, kAirPlayPort, raopTxt);
+    if (protocolEnabled("airplay"))
+        m_advertiser->advertise("_raop._tcp", raopName, kAirPlayPort, raopTxt);
 
     // --- _googlecast._tcp (DISC-02) ---
     // Strip hyphens and braces from UUID — Cast id must be exactly 32 bare hex chars.
@@ -142,7 +149,9 @@ bool DiscoveryManager::start() {
     // (CastHandler also refuses to start).
     const auto nowSecs = static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
     const auto& castCreds = castCredentials();
-    if (castCreds && castCreds->isAvailableAt(nowSecs)) {
+    if (!protocolEnabled("cast")) {
+        // disabled by the protocol policy
+    } else if (castCreds && castCreds->isAvailableAt(nowSecs)) {
         m_advertiser->advertise("_googlecast._tcp", name, kCastPort, castTxt);
     } else {
         g_warning("DiscoveryManager: no valid Cast auth credentials — not advertising _googlecast._tcp");
@@ -161,11 +170,12 @@ bool DiscoveryManager::start() {
     // sink (named after the P2P device, as Windows and Android show it); the
     // suffix tells the two apart. Windows doesn't show this name: it finds the
     // record through the host name in the beacon.
-    m_advertiser->advertise("_display._tcp", name, kMiracastPort, miracastTxt,
-                            " (network)");
+    if (protocolEnabled("miracast"))
+        m_advertiser->advertise("_display._tcp", name, kMiracastPort, miracastTxt,
+                                " (network)");
     // Windows only lists MS-MICE sinks it has seen over Wi-Fi Direct; the mDNS
     // record above is how it then finds our address. Logs why if unavailable.
-    if (m_wifiDirectEnabled) {
+    if (m_wifiDirectEnabled && protocolEnabled("wifi-direct")) {
         m_wifiDirect->start(QString::fromStdString(name));
     } else {
         g_message("DiscoveryManager: Wi-Fi Direct beacon disabled — AirShow will not "
@@ -179,7 +189,8 @@ bool DiscoveryManager::start() {
         {"ver", "1"},    // protocol version
         {"fn",  name},   // friendly name (matches other services)
     };
-    m_advertiser->advertise("_airshow._tcp", name, kAirShowPort, airshowTxt);
+    if (protocolEnabled("airshow"))
+        m_advertiser->advertise("_airshow._tcp", name, kAirShowPort, airshowTxt);
 
     m_running = true;
     g_message("DiscoveryManager: started advertising as '%s'", name.c_str());

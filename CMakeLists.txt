@@ -173,6 +173,7 @@ qt_add_executable(airshow
   ${CAST_PROTO_SRCS}
   src/settings/AppSettings.cpp
   src/settings/RememberedDevices.cpp
+  src/settings/ProtocolPolicy.cpp
   src/security/SecurityManager.cpp
   src/discovery/ServiceAdvertiser.cpp
   src/discovery/AvahiAdvertiser.cpp
