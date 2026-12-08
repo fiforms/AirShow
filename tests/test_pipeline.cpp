@@ -475,6 +475,41 @@ TEST_F(PipelineTest, pushing_from_another_thread_while_stopping_is_safe) {
     }
 }
 
+// ── Volume/mute are readable from any thread (security review finding 13) ───
+// DLNA's GetVolume runs on a libupnp thread while the main thread rebuilds the
+// URI pipeline; the values must not come from the GStreamer element.
+TEST_F(PipelineTest, volume_and_mute_reads_survive_uri_pipeline_rebuilds) {
+    VideoPolicyGuard guard;
+    airshow::MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setVolume(0.25);
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 0.25);
+    pipeline.setMuted(true);
+    EXPECT_TRUE(pipeline.isMuted());
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 0.0);
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));   // a new volume element starts at 1.0
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 1.0);
+
+    std::atomic<bool> go{true};
+    std::thread reader([&] {
+        while (go) {
+            const double v = pipeline.getVolume();
+            EXPECT_GE(v, 0.0);
+            EXPECT_LE(v, 1.0);
+            (void)pipeline.isMuted();
+        }
+    });
+    for (int i = 0; i < 20; ++i) {
+        ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+        pipeline.setVolume(0.5);
+        pipeline.setMuted(i % 2);
+    }
+    go = false;
+    reader.join();
+    pipeline.stop();
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 1.0);
+}
+
 // ── URI pipeline: repeated no-more-pads (security review finding 10) ─────────
 // The first no-more-pads drops the sink of a kind the stream lacks. Chained
 // Ogg/Icecast streams emit it again; that must not touch the freed sink.

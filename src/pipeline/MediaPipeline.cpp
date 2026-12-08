@@ -621,6 +621,7 @@ void MediaPipeline::setMuted(bool muted) {
     // Phase 5: Also mute the URI pipeline volume element if active
     if (m_uriVolume) {
         g_object_set(m_uriVolume, "volume", muted ? 0.0 : 1.0, nullptr);
+        m_volume = muted ? 0.0 : 1.0;
     }
 }
 
@@ -662,6 +663,7 @@ void MediaPipeline::stop() {
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
         m_uriVolume    = nullptr;
+        m_volume       = 1.0;
     }
     stopCast();
     // Phase 8: clean up Miracast pipeline (and its bus watch)
@@ -1090,6 +1092,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
         m_uriVolume    = nullptr;
+        m_volume       = 1.0;
     }
     m_uriContext.reset();
     ++m_uriGeneration;
@@ -1332,6 +1335,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
     m_uriVolume    = volume;
+    m_volume       = 1.0;   // a new volume element starts at 1.0
 
     return true;
 }
@@ -1448,6 +1452,7 @@ void MediaPipeline::seekUri(gint64 positionNs) {
 void MediaPipeline::setVolume(double volume) {
     if (m_uriVolume) {
         g_object_set(m_uriVolume, "volume", volume, nullptr);
+        m_volume = volume;
     }
     // Also set on appsrc pipeline audio sink if active (for consistency)
     if (m_audioSink) {
@@ -1457,12 +1462,9 @@ void MediaPipeline::setVolume(double volume) {
 }
 
 double MediaPipeline::getVolume() const {
-    if (m_uriVolume) {
-        gdouble vol = 1.0;
-        g_object_get(m_uriVolume, "volume", &vol, nullptr);
-        return static_cast<double>(vol);
-    }
-    return 1.0;
+    // Any thread: the value is mirrored by setVolume()/setMuted() on the main
+    // thread; the GStreamer element itself is never read from here.
+    return m_volume;
 }
 
 void MediaPipeline::setAudioCaps(const char* capsString) {

@@ -271,7 +271,11 @@ private:
     mutable std::mutex m_appsrcMutex;
     GstElement* m_videoAppsrc     = nullptr;
     GstElement* m_audioAppsrc     = nullptr;
-    bool        m_muted           = false;
+    // Atomic: DLNA's GetMute/GetVolume read these on a libupnp thread, while the
+    // main thread changes them and rebuilds the URI pipeline (so no g_object_get
+    // on m_uriVolume from other threads).
+    std::atomic<bool>   m_muted   {false};
+    std::atomic<double> m_volume  {1.0};
     bool        m_needsPlay       = false;
     // Written from GStreamer's streaming thread (decodebin element-added), read
     // from the caller's thread; decodebin may try several decoders in turn.
