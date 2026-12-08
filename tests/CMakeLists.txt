@@ -388,6 +388,7 @@ add_executable(test_malformed_input
   ${CMAKE_SOURCE_DIR}/src/discovery/WifiDirectBeacon.cpp
   ${CMAKE_SOURCE_DIR}/src/platform/WindowsFirewall.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/web/WebInterface.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp

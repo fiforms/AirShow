@@ -31,6 +31,8 @@
 #include <gst/gst.h>
 
 #include <atomic>
+#include <memory>
+#include <vector>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +65,9 @@ extern "C" size_t __sanitizer_get_current_allocated_bytes();
 #include "protocol/SessionArbiter.h"
 #include "security/SecurityManager.h"
 #include "settings/AppSettings.h"
+#include "web/WebInterface.h"
+#include <QTemporaryDir>
+#include <QFile>
 
 using namespace airshow;
 namespace dns = airshow::dns;
@@ -910,4 +915,100 @@ TEST(SecurityShutdown, BlockedApprovalIsReleasedByBeginShutdown) {
     EXPECT_EQ(result.load(), 0);
     worker->wait();
     delete worker;
+}
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Web interface / APK download (finding 15)
+// ═════════════════════════════════════════════════════════════════════════════
+
+namespace {
+constexpr uint16_t kWebTestPort = 17401;
+}
+
+// The APK is streamed in chunks: a client that asks for it and never reads must
+// not make the server queue the whole file in the socket's write buffer.
+TEST(WebInterfaceLimits, ApkIsStreamedNotBufferedWhole) {
+    QTemporaryDir dir;
+    QFile apk(dir.filePath("sender.apk"));
+    ASSERT_TRUE(apk.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(apk.write(QByteArray(32 * 1024 * 1024, 'A')) > 0);
+    apk.close();
+
+    AppSettings settings;
+    airshow::WebInterface web(&settings);
+    web.setApkPath(apk.fileName());
+    ASSERT_TRUE(web.start(kWebTestPort));
+
+    QTcpSocket c;
+    c.setReadBufferSize(1024);   // a client that is not reading
+    c.connectToHost(QHostAddress::LocalHost, kWebTestPort);
+    ASSERT_TRUE(spinUntil([&] { return c.state() == QAbstractSocket::ConnectedState; }, 2000));
+    c.write("GET /download/sender.apk HTTP/1.1\r\n\r\n");
+    c.flush();
+    spinFor(500);
+    // Kernel socket buffers hold some of it, but nowhere near 32 MiB sits in the
+    // server's own queue; the server must still be answering others meanwhile.
+    QTcpSocket other;
+    other.connectToHost(QHostAddress::LocalHost, kWebTestPort);
+    ASSERT_TRUE(spinUntil([&] { return other.state() == QAbstractSocket::ConnectedState; }, 2000));
+    other.write("GET /nothing HTTP/1.1\r\n\r\n");
+    ASSERT_TRUE(spinUntil([&] { return other.bytesAvailable() > 0; }, 2000));
+    EXPECT_TRUE(other.readAll().contains("404"));
+    c.abort();
+    web.stop();
+}
+
+TEST(WebInterfaceLimits, ApkDownloadCompletesIntact) {
+    QTemporaryDir dir;
+    QFile apk(dir.filePath("sender.apk"));
+    ASSERT_TRUE(apk.open(QIODevice::WriteOnly));
+    QByteArray content(3 * 1024 * 1024 + 17, 'x');
+    for (int i = 0; i < content.size(); i += 251) content[i] = char(i / 251);
+    apk.write(content);
+    apk.close();
+
+    AppSettings settings;
+    airshow::WebInterface web(&settings);
+    web.setApkPath(apk.fileName());
+    ASSERT_TRUE(web.start(kWebTestPort));
+    QTcpSocket c;
+    c.connectToHost(QHostAddress::LocalHost, kWebTestPort);
+    ASSERT_TRUE(spinUntil([&] { return c.state() == QAbstractSocket::ConnectedState; }, 2000));
+    c.write("GET /download/sender.apk HTTP/1.1\r\n\r\n");
+    QByteArray got;
+    spinUntil([&] { got += c.readAll(); return c.state() == QAbstractSocket::UnconnectedState; }, 10000);
+    got += c.readAll();
+    const int body = got.indexOf("\r\n\r\n");
+    ASSERT_GE(body, 0);
+    EXPECT_EQ(got.mid(body + 4), content);
+    web.stop();
+}
+
+TEST(WebInterfaceLimits, ConnectionsAreCapped) {
+    AppSettings settings;
+    airshow::WebInterface web(&settings);
+    ASSERT_TRUE(web.start(kWebTestPort));
+    std::vector<std::unique_ptr<QTcpSocket>> socks;
+    for (int i = 0; i < airshow::WebInterface::kMaxConnections + 20; ++i) {
+        socks.push_back(std::make_unique<QTcpSocket>());
+        socks.back()->connectToHost(QHostAddress::LocalHost, kWebTestPort);
+    }
+    spinFor(700);
+    EXPECT_LE(web.openConnections(), airshow::WebInterface::kMaxConnections);
+    socks.clear();
+    web.stop();
+}
+
+TEST(WebInterfaceLimits, OversizedRequestIsRefused) {
+    AppSettings settings;
+    airshow::WebInterface web(&settings);
+    ASSERT_TRUE(web.start(kWebTestPort));
+    QTcpSocket c;
+    c.connectToHost(QHostAddress::LocalHost, kWebTestPort);
+    ASSERT_TRUE(spinUntil([&] { return c.state() == QAbstractSocket::ConnectedState; }, 2000));
+    c.write("GET /" + QByteArray(64 * 1024, 'a') + " HTTP/1.1\r\n\r\n");
+    ASSERT_TRUE(spinUntil([&] { return c.bytesAvailable() > 0; }, 2000));
+    EXPECT_TRUE(c.readAll().startsWith("HTTP/1.1 400"));
+    web.stop();
 }

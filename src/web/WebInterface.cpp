@@ -57,6 +57,15 @@ void WebInterface::onNewConnection() {
         QTcpSocket* socket = m_server->nextPendingConnection();
         if (!socket) continue;
 
+        // Bounded number of simultaneous connections: each may hold buffers.
+        if (m_openConnections >= kMaxConnections) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+        ++m_openConnections;
+        connect(socket, &QObject::destroyed, this, [this]() { --m_openConnections; });
+
         // Read the HTTP request when data arrives
         connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
             handleRequest(socket);
@@ -65,18 +74,31 @@ void WebInterface::onNewConnection() {
         // Clean up on disconnect
         connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
 
-        // Timeout: close sockets that don't send a request within 5 seconds
-        QTimer::singleShot(5000, socket, [socket]() {
-            if (socket->state() == QAbstractSocket::ConnectedState) {
-                socket->disconnectFromHost();
-            }
-        });
+        // Idle timeout in ANY state (a peer that stops reading while we flush, or
+        // sits in ClosingState, would otherwise never go away). Progress in either
+        // direction restarts it; abort() drops the socket whatever it is doing.
+        auto* idle = new QTimer(socket);
+        idle->setSingleShot(true);
+        idle->setInterval(kIdleTimeoutMs);
+        connect(idle, &QTimer::timeout, socket, [socket]() { socket->abort(); });
+        connect(socket, &QTcpSocket::readyRead, idle, qOverload<>(&QTimer::start));
+        connect(socket, &QTcpSocket::bytesWritten, idle, qOverload<>(&QTimer::start));
+        idle->start();
     }
 }
 
 void WebInterface::handleRequest(QTcpSocket* socket) {
-    QByteArray request = socket->readAll();
+    if (socket->property("airshowHandled").toBool()) {
+        socket->readAll();   // one request per connection; ignore the rest
+        return;
+    }
+    QByteArray request = socket->read(kMaxRequestSize + 1);
     if (request.isEmpty()) return;
+    socket->setProperty("airshowHandled", true);
+    if (request.size() > kMaxRequestSize) {
+        sendResponse(socket, 400, "text/plain", "Bad Request");
+        return;
+    }
 
     // Parse the request line (first line: "GET /path HTTP/1.1")
     int lineEnd = request.indexOf("\r\n");
@@ -111,13 +133,7 @@ void WebInterface::handleRequest(QTcpSocket* socket) {
         sendResponse(socket, 200, "image/svg+xml", generateQrSvg(url));
     } else if (path == "/download/sender.apk") {
         if (!m_apkPath.isEmpty() && QFileInfo::exists(m_apkPath)) {
-            QFile file(m_apkPath);
-            if (file.open(QIODevice::ReadOnly)) {
-                QByteArray apkData = file.readAll();
-                sendResponse(socket, 200, "application/vnd.android.package-archive", apkData);
-            } else {
-                sendResponse(socket, 500, "text/plain", "Failed to read APK file");
-            }
+            streamApk(socket);
         } else {
             // Redirect to GitHub releases
             QByteArray redirect = "HTTP/1.1 302 Found\r\n"
@@ -133,6 +149,35 @@ void WebInterface::handleRequest(QTcpSocket* socket) {
     } else {
         sendResponse(socket, 404, "text/plain", "Not Found");
     }
+}
+
+void WebInterface::streamApk(QTcpSocket* socket) {
+    auto* file = new QFile(m_apkPath, socket);   // closed and freed with the socket
+    if (!file->open(QIODevice::ReadOnly)) {
+        delete file;
+        sendResponse(socket, 500, "text/plain", "Failed to read APK file");
+        return;
+    }
+    QByteArray head = "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/vnd.android.package-archive\r\n"
+        "Content-Length: " + QByteArray::number(file->size()) + "\r\n"
+        "Connection: close\r\n"
+        "Access-Control-Allow-Origin: *\r\n\r\n";
+    socket->write(head);
+
+    // Keep about two chunks queued: memory per connection stays bounded however
+    // slowly the peer reads.
+    auto pump = [socket, file]() {
+        while (!file->atEnd() && socket->bytesToWrite() < 2 * kApkChunkSize) {
+            const QByteArray chunk = file->read(kApkChunkSize);
+            if (chunk.isEmpty()) break;
+            socket->write(chunk);
+        }
+        if (file->atEnd() && socket->state() == QAbstractSocket::ConnectedState)
+            socket->disconnectFromHost();   // flushes what is queued, then closes
+    };
+    connect(socket, &QTcpSocket::bytesWritten, file, pump);
+    pump();
 }
 
 QByteArray WebInterface::buildLandingPage() const {
