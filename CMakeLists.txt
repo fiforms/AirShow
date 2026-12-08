@@ -55,6 +55,16 @@ if(UPNP_FOUND)
     set(UPNP_FOUND FALSE)
   endif()
 endif()
+# libupnp parses SSDP and HTTP from the network before any of our code sees it. The
+# 1.14/1.18 lines lack the fixes of the 22.x series (about twenty advisories, among
+# them unbounded header blocks, a pre-auth SOAP crash and SSDP MX memory pinning), so
+# an older system library is only used when asked for explicitly.
+set(AIRSHOW_MIN_LIBUPNP "22.1.8")
+option(AIRSHOW_ALLOW_OLD_SYSTEM_LIBUPNP "Use a system libupnp older than ${AIRSHOW_MIN_LIBUPNP}" OFF)
+if(UPNP_FOUND AND UPNP_VERSION VERSION_LESS AIRSHOW_MIN_LIBUPNP AND NOT AIRSHOW_ALLOW_OLD_SYSTEM_LIBUPNP)
+  message(STATUS "System libupnp ${UPNP_VERSION} is older than ${AIRSHOW_MIN_LIBUPNP} (security fixes); building pupnp from source")
+  set(UPNP_FOUND FALSE)
+endif()
 if(UPNP_FOUND)
   set(AIRSHOW_UPNP_TARGET PkgConfig::UPNP)
 else()
