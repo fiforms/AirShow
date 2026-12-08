@@ -203,6 +203,7 @@ void MiracastHandler::onMiceConnection() {
     m_sourceAddr = peer;
     m_miceClient = socket;
     m_miceBuffer.clear();
+    m_miceApprovalPending = false;
     ++m_approvalToken;  // replaces a Wi-Fi Direct source awaiting approval
     connect(m_miceClient, &QTcpSocket::readyRead,
             this, &MiracastHandler::onMiceData);
@@ -264,6 +265,13 @@ void MiracastHandler::parseMiceMessage(const QByteArray& data) {
 }
 
 void MiracastHandler::handleSourceReady(const QByteArray& data) {
+    // One SOURCE_READY per connection: a prompt is already open for it, or the
+    // session is under way. Repeats would queue a prompt (and a callback) each.
+    if (m_miceApprovalPending || m_state != State::WaitingSourceReady) {
+        qDebug("MiracastHandler: ignoring repeated SOURCE_READY");
+        return;
+    }
+
     // Delegate to the static parser for testability
     SourceReadyInfo info;
     if (!parseSourceReady(data, info)) {
@@ -300,6 +308,7 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
         // started meanwhile, drop the answer.
         QPointer<MiracastHandler> self(this);
         QPointer<QTcpSocket>      client(m_miceClient);
+        m_miceApprovalPending = true;
         m_securityManager->checkConnectionAsync(
             m_sourceName, QStringLiteral("Miracast"),
             approvalIdentifier(m_sourceId, {}, m_sourceAddr),
@@ -310,6 +319,7 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
                     return;
                 }
                 MiracastHandler* const h = self;
+                h->m_miceApprovalPending = false;
                 if (!approved) {
                     qDebug("MiracastHandler: connection denied by security manager");
                     client->disconnectFromHost();
@@ -658,6 +668,12 @@ void MiracastHandler::handleRtspRequest(const RtspMessage& msg) {
 }
 
 void MiracastHandler::handleRtspResponse(const RtspMessage& msg) {
+    // Our pending-request CSeqs are -1 until the request is sent, so a response
+    // claiming CSeq -1 would match requests that were never made.
+    if (msg.cseq < 0) {
+        qDebug("Miracast: ignoring response with negative CSeq");
+        return;
+    }
     if (msg.cseq == m_teardownCseq && m_state == State::TearingDown) {
         qDebug("Miracast: TEARDOWN answered (%d) — closing", msg.statusCode);
         teardown();
@@ -1011,9 +1027,20 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
     // This function parses one complete message from m_rtspBuffer.
 
     // Find end of headers
-    const int headerEnd = m_rtspBuffer.indexOf("\r\n\r\n");
+    const qsizetype headerEnd = m_rtspBuffer.indexOf("\r\n\r\n");
     if (headerEnd < 0) {
+        if (m_rtspBuffer.size() > kMaxRtspHeaderSize) {
+            qWarning("Miracast: RTSP headers exceed %lld bytes — closing session",
+                     static_cast<long long>(kMaxRtspHeaderSize));
+            teardown();
+        }
         return false;  // Incomplete headers
+    }
+    if (headerEnd > kMaxRtspHeaderSize) {
+        qWarning("Miracast: RTSP headers exceed %lld bytes — closing session",
+                 static_cast<long long>(kMaxRtspHeaderSize));
+        teardown();
+        return false;
     }
 
     const QByteArray headerBlock = m_rtspBuffer.left(headerEnd);
@@ -1054,7 +1081,15 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
         if (key == QStringLiteral("cseq")) {
             msg.cseq = value.toInt();
         } else if (key == QStringLiteral("content-length")) {
-            msg.contentLength = value.toInt();
+            bool ok = false;
+            const qlonglong len = value.toLongLong(&ok);
+            if (!ok || len < 0 || len > kMaxRtspBodySize) {
+                qWarning("Miracast: invalid RTSP Content-Length '%s' — closing session",
+                         qPrintable(value.left(32)));
+                teardown();
+                return false;
+            }
+            msg.contentLength = static_cast<int>(len);
         } else if (key == QStringLiteral("content-type")) {
             msg.contentType = value;
         } else if (key == QStringLiteral("session")) {
@@ -1063,7 +1098,7 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
     }
 
     // Check if body is complete
-    const int messageEnd = headerEnd + 4 + msg.contentLength;
+    const qsizetype messageEnd = headerEnd + 4 + static_cast<qsizetype>(msg.contentLength);
     if (m_rtspBuffer.size() < messageEnd) {
         return false;  // Body incomplete
     }

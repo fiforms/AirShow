@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include <QString>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -48,8 +49,19 @@ public:
 
     // May a session of `protocol` for the device `deviceId` start now? Call once
     // the device is approved, before it gets the screen. Under Replace this ends the
-    // current session first. Any thread; blocks while the main thread does it.
+    // current session first. Any thread.
+    //
+    // From another thread this waits for the main thread, but never for long:
+    // it gives up (returns false, the sender may retry) after kAdmitTimeoutMs, or
+    // at once once beginShutdown() has been called. A protocol thread that is
+    // being joined by the main thread (httpd stop) therefore cannot deadlock it.
     bool admit(const QString& protocol, const QString& deviceId);
+    static constexpr int kAdmitTimeoutMs = 1000;
+
+    // The application is quitting: every admit() now returns false immediately.
+    // Call before stopping any protocol handler. Any thread.
+    void beginShutdown() { m_stopping = true; }
+    bool stopping() const { return m_stopping; }
 
     // The session has the screen: show it on the indicator. Main thread.
     void started(const QString& protocol, const QString& deviceName, const QString& deviceId = {});
@@ -76,6 +88,7 @@ private:
     WhenBusy                 m_policy;
     Session                  m_active;
     std::map<QString, Ender> m_enders;
+    std::atomic<bool>        m_stopping{false};
 };
 
 } // namespace airshow

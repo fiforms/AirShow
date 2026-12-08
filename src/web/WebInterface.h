@@ -37,12 +37,22 @@ public:
     // If empty or file doesn't exist, the download link will point to GitHub releases.
     void setApkPath(const QString& path) { m_apkPath = path; }
 
+    // Limits (exposed for tests).
+    static constexpr int    kMaxConnections = 32;          // beyond this, new sockets are closed
+    static constexpr int    kIdleTimeoutMs  = 10000;       // no progress in any state -> abort()
+    static constexpr qint64 kMaxRequestSize = 8 * 1024;    // bigger requests are refused
+    static constexpr qint64 kApkChunkSize   = 64 * 1024;   // streamed per write
+    int openConnections() const { return m_openConnections; }
+
 private slots:
     void onNewConnection();
 
 private:
     // Handle a single HTTP request from a connected socket.
     void handleRequest(QTcpSocket* socket);
+
+    // Send the APK in chunks as the socket drains, never all at once.
+    void streamApk(QTcpSocket* socket);
 
     // Generate the landing page HTML.
     QByteArray buildLandingPage() const;
@@ -66,6 +76,7 @@ private:
     uint16_t    m_port     = 7401;
     bool        m_running  = false;
     QString     m_apkPath;
+    int         m_openConnections = 0;
 };
 
 } // namespace airshow

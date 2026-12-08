@@ -107,8 +107,20 @@ public:
 
     // Accessors for protocol handlers to push encoded buffers into the pipeline.
     // Valid after initAppsrcPipeline() returns true; null otherwise.
-    GstElement* videoAppsrc() const { return m_videoAppsrc; }
-    GstElement* audioAppsrc() const { return m_audioAppsrc; }
+    //
+    // videoAppsrc()/audioAppsrc() return a borrowed pointer: only for the thread
+    // that also calls stop()/initAppsrcPipeline() (the Qt main thread), or for a
+    // null check.
+    //
+    // From any other thread (AirPlay's RAOP thread) use refVideoAppsrc()/
+    // refAudioAppsrc(): they return a new reference (null if there is no running
+    // appsrc pipeline) that the caller must gst_object_unref() after pushing. A
+    // pipeline torn down meanwhile makes the push fail instead of touching freed
+    // memory. Do not cache the result across sessions.
+    GstElement* videoAppsrc() const { std::lock_guard<std::mutex> l(m_appsrcMutex); return m_videoAppsrc; }
+    GstElement* audioAppsrc() const { std::lock_guard<std::mutex> l(m_appsrcMutex); return m_audioAppsrc; }
+    GstElement* refVideoAppsrc() const;
+    GstElement* refAudioAppsrc() const;
 
     // Set audio caps dynamically when codec type is known (avoids caps negotiation delays).
     // capsString examples:
@@ -137,6 +149,8 @@ public:
     // Changes with every initUriPipeline(), so a protocol can tell whether the
     // URI pipeline is still the one it started.
     uint64_t uriGeneration() const { return m_uriGeneration; }
+    // Borrowed pointer to the URI pipeline (diagnostics and tests); null if none.
+    GstElement* uriPipeline() const { return m_uriPipeline; }
     void setUri(const std::string& uri);
     void playUri();
     void pauseUri();
@@ -251,9 +265,17 @@ private:
     GstElement* m_pipeline        = nullptr;
     GstElement* m_decoderPipeline = nullptr;
     GstElement* m_audioSink       = nullptr;
+    // Guarded by m_appsrcMutex: published once the pipeline is PLAYING, cleared
+    // before it is torn down
+    void unpublishAppsrcs();
+    mutable std::mutex m_appsrcMutex;
     GstElement* m_videoAppsrc     = nullptr;
     GstElement* m_audioAppsrc     = nullptr;
-    bool        m_muted           = false;
+    // Atomic: DLNA's GetMute/GetVolume read these on a libupnp thread, while the
+    // main thread changes them and rebuilds the URI pipeline (so no g_object_get
+    // on m_uriVolume from other threads).
+    std::atomic<bool>   m_muted   {false};
+    std::atomic<double> m_volume  {1.0};
     bool        m_needsPlay       = false;
     // Written from GStreamer's streaming thread (decodebin element-added), read
     // from the caller's thread; decodebin may try several decoders in turn.

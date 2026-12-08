@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -24,6 +25,10 @@ struct ApprovalRequest {
     QString    deviceIdentifier;
     QSemaphore semaphore{0};    // Starts locked; released by resolveApproval()
     bool       approved{false};
+    // 0 = waiting, 1 = answered by resolveApproval(), 2 = the waiting thread gave
+    // up (timeout or shutdown). Whoever moves it off 0 first wins: a late answer
+    // to an abandoned request must not add the device to the trusted list.
+    std::atomic<int> state{0};
     bool       remember{true};  // add to the trusted list on approval
 };
 
@@ -81,6 +86,11 @@ public:
     bool checkConnectionSync(const QString& deviceName,
                              const QString& protocol,
                              const QString& deviceIdentifier);
+
+    // The application is quitting: checkConnection() returns false at once and
+    // wakes any thread already waiting in it (within ~100 ms), so joining a
+    // protocol thread at shutdown never waits out an approval prompt. Any thread.
+    void beginShutdown() { m_stopping = true; }
 
     // --- Asynchronous approval (non-blocking) ------------------------------
     //
@@ -144,6 +154,7 @@ private:
 
     AppSettings& m_settings;
     int          m_approvalTimeoutMs{15000};
+    std::atomic<bool> m_stopping{false};
     ApprovalMode m_approvalMode{ApprovalMode::Settings};
 
     // Fast paths shared by both checks: true/false if decided without a

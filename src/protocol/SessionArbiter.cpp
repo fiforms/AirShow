@@ -3,6 +3,9 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QThread>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
 
 namespace airshow {
 
@@ -26,11 +29,41 @@ void SessionArbiter::registerProtocol(const QString& protocol, std::function<voi
 }
 
 bool SessionArbiter::admit(const QString& protocol, const QString& deviceId) {
+    if (m_stopping) return false;
     if (QThread::currentThread() == thread()) return admitOnMainThread(protocol, deviceId);
-    bool ok = false;
-    QMetaObject::invokeMethod(this, [&] { ok = admitOnMainThread(protocol, deviceId); },
-                              Qt::BlockingQueuedConnection);
-    return ok;
+
+    // Hand the work to the main thread and wait a bounded time for the answer. If
+    // the main thread is busy joining this very thread, it cannot answer: give up
+    // and mark the request abandoned so the main thread skips it later.
+    struct State {
+        std::mutex              m;
+        std::condition_variable cv;
+        bool done = false, abandoned = false, result = false;
+    };
+    const auto st = std::make_shared<State>();
+    QMetaObject::invokeMethod(this, [this, st, protocol, deviceId] {
+        {
+            std::lock_guard<std::mutex> lock(st->m);
+            if (st->abandoned) return;
+        }
+        const bool ok = !m_stopping && admitOnMainThread(protocol, deviceId);
+        std::lock_guard<std::mutex> lock(st->m);
+        st->result = ok;
+        st->done   = true;
+        st->cv.notify_all();
+    }, Qt::QueuedConnection);
+
+    std::unique_lock<std::mutex> lock(st->m);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kAdmitTimeoutMs);
+    while (!st->done && !m_stopping && std::chrono::steady_clock::now() < deadline)
+        st->cv.wait_for(lock, std::chrono::milliseconds(50));
+    if (!st->done) {
+        st->abandoned = true;
+        qWarning("SessionArbiter: main thread did not answer admit(%s) in time — refusing",
+                 qPrintable(protocol));
+        return false;
+    }
+    return st->result;
 }
 
 bool SessionArbiter::admitOnMainThread(const QString& protocol, const QString& deviceId) {

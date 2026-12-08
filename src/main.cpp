@@ -573,11 +573,12 @@ int main(int argc, char* argv[]) {
                                        parser.value(sessionStartOption),
                                        parser.value(sessionEndOption));
 
+    // Every handler asks it before taking the screen. Declared after the window
+    // (destroyed before it) and BEFORE the protocol manager, so the handlers —
+    // which hold a pointer to it — are destroyed first.
+    airshow::SessionArbiter sessionArbiter(window.connectionBridge(), whenBusy);
     // Protocol manager owns all protocol handlers
     airshow::ProtocolManager protocolManager(&pipeline);
-    // Every handler asks it before taking the screen (declared after the window,
-    // so it is destroyed before it)
-    airshow::SessionArbiter sessionArbiter(window.connectionBridge(), whenBusy);
 
     // DLNA handler (Phase 5) — must be created before upnpAdvertiser.start()
     // so the SOAP callback cookie points to a live handler.
@@ -738,10 +739,21 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    // From here protocol threads must not block on the main thread or on a prompt:
+    // handler teardown joins them.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
+        sessionArbiter.beginShutdown();
+        securityManager.beginShutdown();
+    });
     int result = app.exec();
+    sessionArbiter.beginShutdown();
+    securityManager.beginShutdown();
     discovery.setWifiDirectSourceHandler(nullptr);  // the handler goes with protocolManager
     webInterface.stop();
     protocolManager.stopAll();
+    // No pipeline may deliver frames once the window's video item is gone
+    pipeline.setVideoFrameCallback(nullptr);
+    pipeline.stop();
     discovery.stop();
     upnpAdvertiser.stop();
     airshow::ensureConfigHeader();  // after the last save: QSettings drops comments

@@ -162,9 +162,14 @@ bool CastHandler::playUrl(const QString& rawUrl, bool live, double startSeconds,
     m_startSeconds  = startSeconds > 0 ? startSeconds : 0.0;
     if (!live) m_pipeline->setUriStartPosition(static_cast<gint64>(m_startSeconds * GST_SECOND));
     // Runs on a GStreamer thread: hop to ours, and ignore a replaced stream.
-    m_pipeline->setUriEndedCallback([this, generation, onEnded](bool error) {
-        QMetaObject::invokeMethod(this, [this, generation, onEnded, error]() {
-            if (generation == m_uriGeneration && ownsUriPipeline() && onEnded) onEnded(error);
+    // (A QPointer: the handler may be gone by the time the pipeline reports.)
+    QPointer<CastHandler> self(this);
+    m_pipeline->setUriEndedCallback([self, generation, onEnded](bool error) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, generation, onEnded, error]() {
+            if (!self) return;
+            if (generation == self->m_uriGeneration && self->ownsUriPipeline() && onEnded)
+                onEnded(error);
         }, Qt::QueuedConnection);
     });
     m_pipeline->setUri(url.toStdString());

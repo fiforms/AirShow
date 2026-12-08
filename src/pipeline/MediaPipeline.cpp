@@ -621,6 +621,7 @@ void MediaPipeline::setMuted(bool muted) {
     // Phase 5: Also mute the URI pipeline volume element if active
     if (m_uriVolume) {
         g_object_set(m_uriVolume, "volume", muted ? 0.0 : 1.0, nullptr);
+        m_volume = muted ? 0.0 : 1.0;
     }
 }
 
@@ -639,6 +640,7 @@ void MediaPipeline::setDecoderSelectedCallback(DecoderSelectedCallback cb) {
 
 void MediaPipeline::stop() {
     if (m_pipeline) {
+        unpublishAppsrcs();   // before anything is torn down
         shutdownHwFallback(m_appsrcHw);
         gst_element_set_state(m_pipeline, GST_STATE_NULL);
         if (GstBus* bus = gst_element_get_bus(m_pipeline)) {
@@ -648,8 +650,6 @@ void MediaPipeline::stop() {
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
-        m_videoAppsrc = nullptr;
-        m_audioAppsrc = nullptr;
     }
     if (m_decoderPipeline) {
         gst_element_set_state(m_decoderPipeline, GST_STATE_NULL);
@@ -663,6 +663,7 @@ void MediaPipeline::stop() {
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
         m_uriVolume    = nullptr;
+        m_volume       = 1.0;
     }
     stopCast();
     // Phase 8: clean up Miracast pipeline (and its bus watch)
@@ -810,6 +811,14 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     // UxPlay RAOP thread until the downstream sink releases the buffer, which requires the
     // Qt main thread. This cross-thread wait stalls after the first frame. Queues decouple
     // the producer (RAOP thread) from the consumer (decoder/renderer threads).
+
+    // Already built (the AirShow handshake can run before the window's own call):
+    // keep the running pipeline. Building a second would leak the first and race
+    // its hardware-fallback thread on m_appsrcHw.
+    if (m_pipeline) {
+        std::lock_guard<std::mutex> lock(m_appsrcMutex);
+        if (m_videoAppsrc) return true;
+    }
 
     GstElement* pipeline      = gst_pipeline_new("airshow-pipeline");
     GstElement* videoAppsrc   = gst_element_factory_make("appsrc",        "video_appsrc");
@@ -986,8 +995,6 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
 
     m_pipeline    = pipeline;
     m_audioSink   = audioSink;
-    m_videoAppsrc = videoAppsrc;
-    m_audioAppsrc = audioAppsrc;
 
     // A software decoder swapped in after a hardware failure needs the stream's
     // SPS/PPS, which the sender only sends once: have h264parse repeat them at
@@ -1039,12 +1046,32 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
-        m_videoAppsrc = nullptr;
-        m_audioAppsrc = nullptr;
         return false;
     }
 
+    // Only now may other threads push into the appsrcs
+    {
+        std::lock_guard<std::mutex> lock(m_appsrcMutex);
+        m_videoAppsrc = videoAppsrc;
+        m_audioAppsrc = audioAppsrc;
+    }
     return true;
+}
+
+void MediaPipeline::unpublishAppsrcs() {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    m_videoAppsrc = nullptr;
+    m_audioAppsrc = nullptr;
+}
+
+GstElement* MediaPipeline::refVideoAppsrc() const {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    return m_videoAppsrc ? GST_ELEMENT(gst_object_ref(m_videoAppsrc)) : nullptr;
+}
+
+GstElement* MediaPipeline::refAudioAppsrc() const {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    return m_audioAppsrc ? GST_ELEMENT(gst_object_ref(m_audioAppsrc)) : nullptr;
 }
 
 // ── Phase 5: URI-based pipeline (uridecodebin) ────────────────────────────────
@@ -1065,6 +1092,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
         m_uriVolume    = nullptr;
+        m_volume       = 1.0;
     }
     m_uriContext.reset();
     ++m_uriGeneration;
@@ -1160,16 +1188,29 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
 
     // Connect pad-added signal on uridecodebin to link audio/video pads dynamically.
     // Payload carries the first elements of each branch's pre-linked chain.
+    // videoSink/audioSink are owned references: no-more-pads may remove an unused
+    // sink from the bin (dropping the bin's reference), and a later callback must
+    // not touch freed memory. A sink whose parent is gone has been dropped.
     struct UriPadHelper {
         GstElement* videoIn;      // first element of the video chain
         GstElement* audioConvert;
         GstElement* videoSink;
+        GstElement* audioSink;
         DecoderChoice* choice;
+        UriPadHelper(GstElement* vi, GstElement* ac, GstElement* vs, GstElement* as, DecoderChoice* c)
+            : videoIn(vi), audioConvert(ac), videoSink(vs), audioSink(as), choice(c) {
+            gst_object_ref(videoSink);
+            gst_object_ref(audioSink);
+        }
+        ~UriPadHelper() {
+            gst_object_unref(videoSink);
+            gst_object_unref(audioSink);
+        }
     };
     auto* choice = new DecoderChoice;
     g_object_set_data_full(G_OBJECT(uridecodebin), "airshow-decoder-choice", choice,
                            [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
-    auto* padData = new UriPadHelper{videoQueue, audioConvert, videoSink, choice};
+    auto* padData = new UriPadHelper(videoQueue, audioConvert, videoSink, audioSink, choice);
 
     struct UriPadAddedCallback {
         static void callback(GstElement* decodebin, GstPad* pad, gpointer data) {
@@ -1184,7 +1225,19 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
             const gchar* mediaType = gst_structure_get_name(s);
             gst_caps_unref(padCaps);
 
+            // A sink dropped by an earlier no-more-pads cannot take a later stream
+            // (chained Ogg/Icecast): ignore that pad rather than link into a dead branch.
+            const auto inPipeline = [](GstElement* sink) {
+                GstObject* parent = gst_element_get_parent(sink);
+                if (!parent) return false;
+                gst_object_unref(parent);
+                return true;
+            };
             if (g_str_has_prefix(mediaType, "video/")) {
+                if (!inPipeline(payload->videoSink)) {
+                    g_warning("MediaPipeline::initUriPipeline — video pad after the video sink was dropped; ignoring");
+                    return;
+                }
                 insertVideoTail(decodebin, payload->videoIn, payload->videoSink, "uri-videotail",
                                 payload->choice->vaDecoder, /*autoRotate=*/true);
                 GstPad* sinkPad = gst_element_get_static_pad(payload->videoIn, "sink");
@@ -1195,6 +1248,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
                 }
                 if (sinkPad) gst_object_unref(sinkPad);
             } else if (g_str_has_prefix(mediaType, "audio/")) {
+                if (!inPipeline(payload->audioSink)) {
+                    g_warning("MediaPipeline::initUriPipeline — audio pad after the audio sink was dropped; ignoring");
+                    return;
+                }
                 GstPad* sinkPad = gst_element_get_static_pad(payload->audioConvert, "sink");
                 if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
                     if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
@@ -1206,17 +1263,31 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         }
     };
 
-    g_signal_connect(uridecodebin, "pad-added",
-                     G_CALLBACK(UriPadAddedCallback::callback), padData);
+    g_signal_connect_data(uridecodebin, "pad-added",
+                          G_CALLBACK(UriPadAddedCallback::callback), padData,
+                          [](gpointer d, GClosure*) { delete static_cast<UriPadHelper*>(d); },
+                          GConnectFlags(0));
 
     // A sink that gets no data never prerolls, which holds the whole pipeline in
     // PAUSED: once the stream's pads are known, drop the sink of whichever kind
     // (audio or video) it doesn't have.
+    // The sinks are owned references: the first no-more-pads drops an unused sink
+    // from the bin, and chained streams (Ogg, Icecast) emit no-more-pads again —
+    // the second pass must find the sink gone, not freed.
     struct UriSinks {
         GstElement* videoIn;
         GstElement* videoSink;
         GstElement* audioIn;
         GstElement* audioSink;
+        UriSinks(GstElement* vi, GstElement* vs, GstElement* ai, GstElement* as)
+            : videoIn(vi), videoSink(vs), audioIn(ai), audioSink(as) {
+            gst_object_ref(videoSink);
+            gst_object_ref(audioSink);
+        }
+        ~UriSinks() {
+            gst_object_unref(videoSink);
+            gst_object_unref(audioSink);
+        }
     };
     g_signal_connect_data(uridecodebin, "no-more-pads",
         G_CALLBACK(+[](GstElement* decodebin, gpointer data) {
@@ -1224,6 +1295,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
             GstObject* pipe = gst_element_get_parent(decodebin);
             if (!pipe) return;
             const auto dropIfUnused = [pipe](GstElement* in, GstElement* sink) {
+                GstObject* parent = gst_element_get_parent(sink);
+                const bool inThisPipeline = parent == pipe;
+                if (parent) gst_object_unref(parent);
+                if (!inThisPipeline) return;   // already dropped
                 GstPad* pad = gst_element_get_static_pad(in, "sink");
                 const bool used = pad && gst_pad_is_linked(pad);
                 if (pad) gst_object_unref(pad);
@@ -1260,6 +1335,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
     m_uriVolume    = volume;
+    m_volume       = 1.0;   // a new volume element starts at 1.0
 
     return true;
 }
@@ -1376,6 +1452,7 @@ void MediaPipeline::seekUri(gint64 positionNs) {
 void MediaPipeline::setVolume(double volume) {
     if (m_uriVolume) {
         g_object_set(m_uriVolume, "volume", volume, nullptr);
+        m_volume = volume;
     }
     // Also set on appsrc pipeline audio sink if active (for consistency)
     if (m_audioSink) {
@@ -1385,23 +1462,24 @@ void MediaPipeline::setVolume(double volume) {
 }
 
 double MediaPipeline::getVolume() const {
-    if (m_uriVolume) {
-        gdouble vol = 1.0;
-        g_object_get(m_uriVolume, "volume", &vol, nullptr);
-        return static_cast<double>(vol);
-    }
-    return 1.0;
+    // Any thread: the value is mirrored by setVolume()/setMuted() on the main
+    // thread; the GStreamer element itself is never read from here.
+    return m_volume;
 }
 
 void MediaPipeline::setAudioCaps(const char* capsString) {
-    if (!m_audioAppsrc || !capsString) return;
+    if (!capsString) return;
+    GstElement* appsrc = refAudioAppsrc();
+    if (!appsrc) return;
     GstCaps* caps = gst_caps_from_string(capsString);
     if (!caps) {
         g_warning("MediaPipeline::setAudioCaps — invalid caps string: %s", capsString);
+        gst_object_unref(appsrc);
         return;
     }
-    g_object_set(m_audioAppsrc, "caps", caps, nullptr);
+    g_object_set(appsrc, "caps", caps, nullptr);
     gst_caps_unref(caps);
+    gst_object_unref(appsrc);
 }
 
 // ── onElementAdded — static member (used by Plan 03 decoder detection) ───────

@@ -214,6 +214,10 @@ private:
         QByteArray body;
         bool    isRequest{false};
     };
+    // A malformed message (bad Content-Length, oversized headers) ends the
+    // session via teardown() and returns false.
+    static constexpr qsizetype kMaxRtspHeaderSize = 8 * 1024;
+    static constexpr qsizetype kMaxRtspBodySize   = 64 * 1024;
     bool parseNextRtspMessage(RtspMessage& msg);
     void handleRtspRequest(const RtspMessage& msg);
     void handleRtspResponse(const RtspMessage& msg);
@@ -240,6 +244,7 @@ private:
     // Bumped whenever a new source replaces the pending one, so the answer to
     // an approval prompt for an earlier source is ignored
     quint64           m_approvalToken  = 0;
+    bool              m_miceApprovalPending = false; // prompt open for the current MS-MICE connection
     QString           m_sourceId;                   // SourceID TLV from SOURCE_READY
     QString           m_sourceDeviceAddress;        // Wi-Fi Direct device address
     int               m_udpPort        = kDefaultRtpPort; // negotiated RTP receive port

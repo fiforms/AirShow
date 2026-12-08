@@ -18,6 +18,9 @@
 
 using namespace airshow;
 
+// Defined in MdnsResponder.cpp; exposed for tests.
+namespace airshow { std::vector<std::vector<uint8_t>> mdnsSplitPackets(const dns::Message&); }
+
 namespace {
 
 const dns::Record* find(const std::vector<dns::Record>& records, uint16_t type) {
@@ -304,4 +307,47 @@ TEST_F(MdnsResponderTest, NameSuffixKeptAcrossRename) {
         }
     }
     EXPECT_EQ(seen, "Lobby (network)");
+}
+
+
+// ── Amplification limits (security review finding 16) ───────────────────────
+
+// A legacy-unicast reply echoes only the questions it answers, not every
+// question in the (possibly spoofed) query.
+TEST_F(MdnsResponderTest, LegacyReplyEchoesOnlyAnsweredQuestions) {
+    ASSERT_TRUE(responder->advertise("_airshowtest._tcp", "Echo", 7400, {}));
+    dns::Message q = question(kTestType, dns::kPtr, 0x5151);
+    for (int i = 0; i < 40; ++i)
+        q.questions.push_back({dns::parseName("nobody" + std::to_string(i) + ".local"),
+                               dns::kAny, dns::kClassIn, false});
+    const auto reply = askUntilAnswered(port, q);
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->id, 0x5151);
+    ASSERT_EQ(reply->questions.size(), 1u);
+    EXPECT_TRUE(dns::sameName(reply->questions[0].name, kTestType));
+}
+
+// When a response is split over several packets only the first repeats the
+// questions.
+TEST(MdnsSplit, QuestionsAppearInTheFirstPacketOnly) {
+    dns::Message m;
+    m.flags = dns::kFlagResponse | dns::kFlagAuthoritative;
+    m.questions.push_back({kTestType, dns::kPtr, dns::kClassIn, false});
+    for (int i = 0; i < 60; ++i) {
+        dns::Record r;
+        r.name = dns::parseName("svc" + std::to_string(i) + "._airshowtest._tcp.local");
+        r.type = dns::kTxt;
+        r.rrclass = dns::kClassIn;
+        r.ttl = 120;
+        r.rdata.assign(200, 'a');
+        r.rdata[0] = 199;
+        m.answers.push_back(r);
+    }
+    const auto packets = mdnsSplitPackets(m);
+    ASSERT_GT(packets.size(), 2u);
+    for (size_t i = 0; i < packets.size(); ++i) {
+        const auto p = dns::parse(packets[i].data(), packets[i].size());
+        ASSERT_TRUE(p.has_value());
+        EXPECT_EQ(p->questions.size(), i == 0 ? 1u : 0u) << "packet " << i;
+    }
 }

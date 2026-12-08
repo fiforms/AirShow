@@ -142,7 +142,7 @@ void AirPlayHandler::setMediaPipeline(MediaPipeline* pipeline) {
     m_pipeline = pipeline;
     // Do NOT call initAppsrcPipeline here — the QML video item is not yet available
     // (sceneGraphInitialized hasn't fired). ReceiverWindow calls initAppsrcPipeline(videoItem)
-    // after the GL context is ready. m_videoAppsrc/m_audioAppsrc are fetched lazily in
+    // after the GL context is ready. The appsrcs are fetched (referenced) per frame in
     // onVideoFrame/onAudioFrame via m_pipeline->videoAppsrc() / audioAppsrc().
 }
 
@@ -319,11 +319,20 @@ void AirPlayHandler::stop() {
         m_raop = nullptr;
     }
     m_running       = false;
-    m_videoAppsrc   = nullptr;
-    m_audioAppsrc   = nullptr;
     m_audioCapsSet  = false;
     m_activeConnections = 0;
-    m_currentDeviceName.clear();
+    setCurrentDevice({}, {});
+}
+
+void AirPlayHandler::setCurrentDevice(std::string name, std::string id) {
+    std::lock_guard<std::mutex> lock(m_deviceMutex);
+    m_currentDeviceName = std::move(name);
+    m_currentDeviceId   = std::move(id);
+}
+
+std::pair<std::string, std::string> AirPlayHandler::currentDevice() const {
+    std::lock_guard<std::mutex> lock(m_deviceMutex);
+    return {m_currentDeviceName, m_currentDeviceId};
 }
 
 // ── Instance callback handlers ────────────────────────────────────────────────
@@ -332,18 +341,19 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
     auto* data       = static_cast<video_decode_struct*>(rawData);
     // Fetch appsrc lazily — initAppsrcPipeline is called after sceneGraphInitialized,
     // which happens after setMediaPipeline. Cache it once available.
-    if (!m_videoAppsrc && m_pipeline) {
-        m_videoAppsrc = m_pipeline->videoAppsrc();
-    }
-    auto* videoAppsrc = static_cast<GstElement*>(m_videoAppsrc);
+    // Take a reference per frame (never cache it): the pipeline may be torn down
+    // on the main thread at any moment, and a push to a stopped appsrc just fails.
+    GstElement* videoAppsrc = m_pipeline ? m_pipeline->refVideoAppsrc() : nullptr;
 
     if (!videoAppsrc || !data || data->data_len <= 0) {
+        if (videoAppsrc) gst_object_unref(videoAppsrc);
         return;
     }
 
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, static_cast<gsize>(data->data_len), nullptr);
     if (!buf) {
         g_warning("AirPlayHandler::onVideoFrame — gst_buffer_new_allocate failed (len=%d)", data->data_len);
+        gst_object_unref(videoAppsrc);
         return;
     }
     gst_buffer_fill(buf, 0, data->data, static_cast<gsize>(data->data_len));
@@ -363,23 +373,23 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
         g_warning("AirPlayHandler::onVideoFrame — push_buffer failed frame #%d ret=%d (%s)",
                   s_videoFrameCount, ret, gst_flow_get_name(ret));
     }
+    gst_object_unref(videoAppsrc);
 }
 
 void AirPlayHandler::onAudioFrame(void* rawData) {
     auto* data        = static_cast<audio_decode_struct*>(rawData);
     // Fetch appsrc lazily — same deferred-init pattern as onVideoFrame.
-    if (!m_audioAppsrc && m_pipeline) {
-        m_audioAppsrc = m_pipeline->audioAppsrc();
-    }
-    auto* audioAppsrc = static_cast<GstElement*>(m_audioAppsrc);
+    GstElement* audioAppsrc = m_pipeline ? m_pipeline->refAudioAppsrc() : nullptr;
 
     if (!audioAppsrc || !data || data->data_len <= 0) {
+        if (audioAppsrc) gst_object_unref(audioAppsrc);
         return;
     }
 
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, static_cast<gsize>(data->data_len), nullptr);
     if (!buf) {
         g_warning("AirPlayHandler::onAudioFrame — gst_buffer_new_allocate failed (len=%d)", data->data_len);
+        gst_object_unref(audioAppsrc);
         return;
     }
     gst_buffer_fill(buf, 0, data->data, static_cast<gsize>(data->data_len));
@@ -389,6 +399,7 @@ void AirPlayHandler::onAudioFrame(void* rawData) {
     if (ret != GST_FLOW_OK) {
         g_warning("AirPlayHandler::onAudioFrame — gst_app_src_push_buffer failed (ret=%d)", ret);
     }
+    gst_object_unref(audioAppsrc);
 }
 
 void AirPlayHandler::onConnTeardown(bool* teardown_96, bool* teardown_110) {
@@ -420,36 +431,38 @@ void AirPlayHandler::onAudioGetFormat(unsigned char* ct, unsigned short* /*spf*/
 
 void AirPlayHandler::onReportClientRequest(char* deviceid, char* /*model*/,
                                            char* devicename, bool* admit) {
-    m_currentDeviceName = (devicename && *devicename) ? std::string(devicename) : "Unknown";
+    const std::string deviceName = (devicename && *devicename) ? std::string(devicename) : "Unknown";
+    const std::string deviceId   = (deviceid && *deviceid) ? std::string(deviceid) : deviceName;
+    setCurrentDevice(deviceName, deviceId);
 
     // Phase 7 (SEC-01): Check with SecurityManager before admitting connection.
     // Runs on UxPlay's RAOP thread — use synchronous checkConnection (QSemaphore blocking),
     // NOT checkConnectionAsync (which is only for the Qt main thread).
     if (admit) {
         if (m_securityManager) {
-            QString name = QString::fromStdString(m_currentDeviceName);
+            QString name = QString::fromStdString(deviceName);
             QString id   = (deviceid && *deviceid) ? QString::fromUtf8(deviceid) : name;
             *admit = m_securityManager->checkConnection(name, QStringLiteral("AirPlay"), id);
         } else {
             // Backward compatible: no SecurityManager → admit all (D-08)
             *admit = true;
         }
-        m_currentDeviceId = (deviceid && *deviceid) ? deviceid : m_currentDeviceName;
         // One screen: another protocol's session is replaced or this device refused
         if (*admit && m_arbiter)
             *admit = m_arbiter->admit(QStringLiteral("AirPlay"),
-                                      QString::fromStdString(m_currentDeviceId));
+                                      QString::fromStdString(deviceId));
     }
 }
 
 void AirPlayHandler::onConnectionInit() {
     const int active = ++m_activeConnections;
+    const auto [currentName, currentId] = currentDevice();
     g_message("AirPlayHandler::onConnectionInit — device='%s' active=%d bridge=%p",
-              m_currentDeviceName.c_str(), active, static_cast<void*>(m_connectionBridge));
+              currentName.c_str(), active, static_cast<void*>(m_connectionBridge));
     // Update HUD thread-safely via Qt queued connection (D-10)
     if (m_connectionBridge) {
-        QString deviceName = QString::fromStdString(m_currentDeviceName);
-        QString deviceId   = QString::fromStdString(m_currentDeviceId);
+        QString deviceName = QString::fromStdString(currentName);
+        QString deviceId   = QString::fromStdString(currentId);
         QMetaObject::invokeMethod(m_connectionBridge, [this, deviceName, deviceId]() {
             g_message("AirPlayHandler::onConnectionInit — setConnected(true) firing on main thread");
             if (m_arbiter) m_arbiter->started(QStringLiteral("AirPlay"), deviceName, deviceId);
@@ -479,8 +492,6 @@ void AirPlayHandler::onConnectionDestroy() {
         }, Qt::QueuedConnection);
     }
     // Reset per-session state so next connection starts clean
-    m_videoAppsrc  = nullptr;
-    m_audioAppsrc  = nullptr;
     m_audioCapsSet = false;
 }
 

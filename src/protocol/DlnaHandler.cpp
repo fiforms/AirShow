@@ -1,4 +1,5 @@
 #include "protocol/DlnaHandler.h"
+#include "protocol/MediaUriPolicy.h"
 #include "ui/ConnectionBridge.h"
 #include "protocol/SessionArbiter.h"
 #include "pipeline/MediaPipeline.h"
@@ -19,6 +20,7 @@
 #include <QHostAddress>
 #include <QUrl>
 #include <QTimer>
+#include <QThread>
 
 #include <algorithm>
 #include <cstdio>
@@ -93,7 +95,9 @@ void DlnaHandler::stop() {
     if (!m_running) return;
 
     // Stop URI pipeline if a DLNA session is active
-    QMetaObject::invokeMethod(this, [this]() {
+    // Run it now when already on our own thread: a queued call would never run
+    // if the event loop has ended (shutdown), leaving the pipeline playing.
+    auto teardown = [this]() {
         m_progressTimer->stop();
         m_positionNs = -1;
         m_durationNs = -1;
@@ -112,7 +116,11 @@ void DlnaHandler::stop() {
         }
         // Clear connection bridge state
         screenReleased();
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread())
+        teardown();
+    else
+        QMetaObject::invokeMethod(this, teardown, Qt::QueuedConnection);
 
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
@@ -407,9 +415,12 @@ const char* DlnaHandler::transportStateString() const {
 
 // static
 gint64 DlnaHandler::parseTimeString(const std::string& t) {
-    int h = 0, m = 0, s = 0;
-    if (sscanf(t.c_str(), "%d:%d:%d", &h, &m, &s) != 3) return 0;
-    return (gint64)(h * 3600 + m * 60 + s) * GST_SECOND;
+    // Parsed as 64-bit and range-checked: %d overflows on a huge field, and a
+    // negative or out-of-range value would seek to a nonsense position.
+    long long h = 0, m = 0, s = 0;
+    if (sscanf(t.c_str(), "%lld:%lld:%lld", &h, &m, &s) != 3) return 0;
+    if (h < 0 || h > 99999 || m < 0 || m > 59 || s < 0 || s > 59) return 0;
+    return static_cast<gint64>(h * 3600 + m * 60 + s) * GST_SECOND;
 }
 
 // static
@@ -431,6 +442,12 @@ int DlnaHandler::onSetAVTransportURI(const void* req, void** result) {
     IXML_Document* actionDoc = UpnpActionRequest_get_ActionRequest(actionReq);
     std::string uri      = getArgValue(actionDoc, "CurrentURI");
     std::string metadata = getArgValue(actionDoc, "CurrentURIMetaData");
+
+    // The sender picks the URI: no file://, no loopback (empty clears it).
+    if (!uri.empty() && !isAllowedRemoteMediaUri(uri)) {
+        qWarning("DlnaHandler: refusing media URI with a disallowed scheme or host");
+        return 716;  // Resource not found
+    }
 
     // Store URI and state under mutex before queuing pipeline work
     {

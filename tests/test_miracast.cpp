@@ -19,6 +19,8 @@
 #include "protocol/MiracastHandler.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
+#include "security/SecurityManager.h"
+#include "settings/AppSettings.h"
 
 using namespace airshow;
 
@@ -1122,4 +1124,137 @@ TEST(MiracastHandlerTest, MiracastPipelineSurvivesProgramChange) {
     gst_object_unref(videoOnly);
     gst_object_unref(withAudio);
     pipeline.stopMiracast();
+}
+
+// ── Malformed RTSP framing from the source (security review finding 3) ───────
+// The handler connects out to the source's RTSP port after SOURCE_READY. Act as
+// that source and send messages the parser must refuse by ending the session,
+// not by looping on the main thread.
+
+namespace {
+
+QByteArray sourceReadyMessage(uint16_t rtspPort) {
+    auto encoder = QStringEncoder(QStringEncoder::Utf16LE);
+    const QByteArray name = encoder.encode(QStringLiteral("FuzzSource"));
+    QByteArray tlv;
+    auto add = [&](uint8_t type, const QByteArray& v) {
+        const uint16_t len = qToBigEndian<uint16_t>(static_cast<uint16_t>(v.size()));
+        tlv.append(static_cast<char>(type));
+        tlv.append(reinterpret_cast<const char*>(&len), 2);
+        tlv.append(v);
+    };
+    add(0x00, name);
+    const uint16_t port = qToBigEndian<uint16_t>(rtspPort);
+    add(0x02, QByteArray(reinterpret_cast<const char*>(&port), 2));
+    add(0x03, QByteArray::fromHex("0f0e0d0c0b0a09080706050403020100"));
+    const uint16_t size = qToBigEndian<uint16_t>(static_cast<uint16_t>(4 + tlv.size()));
+    QByteArray msg;
+    msg.append(reinterpret_cast<const char*>(&size), 2);
+    msg.append(char(0x01));
+    msg.append(char(0x01));
+    return msg + tlv;
+}
+
+// Returns true if the handler closed the RTSP connection within a few seconds
+// of receiving `payload` from the source.
+bool rtspPayloadClosesSession(const QByteArray& payload, QByteArray* received = nullptr) {
+    MiracastHandler handler(nullptr);
+    if (!handler.start()) return false;
+    QTcpServer source;
+    if (!source.listen(QHostAddress::LocalHost, 0)) return false;
+    QTcpSocket mice;
+    mice.connectToHost(QHostAddress::LocalHost, 7250);
+    if (!mice.waitForConnected(2000)) return false;
+    mice.write(sourceReadyMessage(source.serverPort()));
+    mice.flush();
+    if (!waitUntil([&] { return source.hasPendingConnections(); })) return false;
+    QTcpSocket* rtsp = source.nextPendingConnection();
+    rtsp->write(payload);
+    rtsp->flush();
+    const bool closed = waitUntil([&] {
+        if (received) received->append(rtsp->readAll());
+        return rtsp->state() == QAbstractSocket::UnconnectedState;
+    }, 4000);
+    handler.stop();
+    return closed;
+}
+
+} // namespace
+
+TEST(MiracastRtspFraming, NegativeContentLengthEndsSession) {
+    QByteArray got;
+    EXPECT_TRUE(rtspPayloadClosesSession(
+        "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nContent-Length: -1000\r\n\r\n", &got));
+    EXPECT_LT(got.size(), 4096) << "replies were queued in a loop";
+}
+
+TEST(MiracastRtspFraming, OverflowingContentLengthEndsSession) {
+    EXPECT_TRUE(rtspPayloadClosesSession(
+        "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 2147483600\r\n\r\n"));
+}
+
+TEST(MiracastRtspFraming, NonNumericContentLengthEndsSession) {
+    EXPECT_TRUE(rtspPayloadClosesSession(
+        "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nContent-Length: abc\r\n\r\n"));
+}
+
+TEST(MiracastRtspFraming, HeadersWithoutTerminatorAreCapped) {
+    EXPECT_TRUE(rtspPayloadClosesSession(
+        "OPTIONS * RTSP/1.0\r\nX-Pad: " + QByteArray(16 * 1024, 'a')));
+}
+
+TEST(MiracastRtspFraming, WellFormedMessageKeepsSessionOpen) {
+    EXPECT_FALSE(rtspPayloadClosesSession(
+        "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n"));
+}
+
+// ── Repeated SOURCE_READY (security review finding 12) ───────────────────────
+// One MS-MICE connection gets one approval prompt, however many SOURCE_READY
+// messages it sends.
+TEST(MiracastMiceApproval, RepeatedSourceReadyQueuesOnePrompt) {
+    AppSettings settings;
+    settings.setRequireApproval(true);
+    SecurityManager security(settings);
+    security.setApprovalMode(SecurityManager::ApprovalMode::Prompt);
+    int prompts = 0;
+    QObject::connect(&security, &SecurityManager::requestApproval,
+                     [&](const QString&, const QString&, const QString&) { ++prompts; });
+    MiracastHandler handler(nullptr);
+    handler.setSecurityManager(&security);
+    ASSERT_TRUE(handler.start());
+    QTcpServer source;
+    ASSERT_TRUE(source.listen(QHostAddress::LocalHost, 0));
+    QTcpSocket mice;
+    mice.connectToHost(QHostAddress::LocalHost, 7250);
+    ASSERT_TRUE(mice.waitForConnected(2000));
+    const QByteArray msg = sourceReadyMessage(source.serverPort());
+    for (int i = 0; i < 1000; ++i) mice.write(msg);
+    mice.flush();
+    waitUntil([&] { return prompts > 1; }, 1500);
+    EXPECT_EQ(prompts, 1);
+    handler.stop();
+}
+
+// ── Response with CSeq -1 (security review, hygiene) ────────────────────────
+// Pending-request CSeqs start at -1; a response claiming -1 must not match a
+// request that was never sent and push the state machine ahead.
+TEST(MiracastHandlerTest, ResponseWithNegativeCseqIsIgnored) {
+    QTcpServer rtspServer;
+    ASSERT_TRUE(rtspServer.listen(QHostAddress::LocalHost, 0));
+    MiracastHandler handler(nullptr);
+    ASSERT_TRUE(handler.start()) << "port 7250 busy (is AirShow running?)";
+    QTcpSocket mice;
+    mice.connectToHost(QHostAddress::LocalHost, MiracastHandler::kMicePort);
+    ASSERT_TRUE(waitUntil([&] { return mice.state() == QAbstractSocket::ConnectedState; }));
+    mice.write(buildSourceReady(QStringLiteral("DESKTOP-TEST"), rtspServer.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtspServer.hasPendingConnections(); }));
+    QTcpSocket* src = rtspServer.nextPendingConnection();
+    ASSERT_NE(src, nullptr);
+
+    src->write("RTSP/1.0 200 OK\r\nCSeq: -1\r\nPublic: org.wfa.wfd1.0\r\n\r\n");
+    src->flush();
+    const auto before = handler.state();
+    waitUntil([&] { return handler.state() != before; }, 500);
+    EXPECT_EQ(handler.state(), before) << "a CSeq -1 response advanced the session";
+    handler.stop();
 }

@@ -85,16 +85,22 @@ int compareRecordSets(std::vector<dns::Record> ours, std::vector<dns::Record> th
     return ours.size() < theirs.size() ? -1 : 1;
 }
 
+} // namespace
+
 // Splits an oversized response into several packets, answers first.
-std::vector<std::vector<uint8_t>> toPackets(const dns::Message& m) {
+std::vector<std::vector<uint8_t>> mdnsSplitPackets(const dns::Message& m) {
     std::vector<uint8_t> whole = dns::serialize(m);
     if (whole.size() <= kMaxPacket || !m.authorities.empty()) return {std::move(whole)};
 
     std::vector<std::vector<uint8_t>> packets;
+    // Only the first packet carries the echoed questions: repeating them in every
+    // packet would multiply what a spoofed legacy query can make us send.
     dns::Message base = m;
     base.answers.clear();
     base.additionals.clear();
+    base.questions.clear();
     dns::Message cur = base;
+    cur.questions = m.questions;
     const auto add = [&](const dns::Record& r, bool additional) {
         auto& section = additional ? cur.additionals : cur.answers;
         section.push_back(r);
@@ -111,8 +117,6 @@ std::vector<std::vector<uint8_t>> toPackets(const dns::Message& m) {
     if (!cur.answers.empty() || !cur.additionals.empty()) packets.push_back(dns::serialize(cur));
     return packets;
 }
-
-} // namespace
 
 class MdnsResponderCore : public QObject {
 public:
@@ -307,7 +311,7 @@ private:
     // ── Sending ──────────────────────────────────────────────────────────────
 
     void sendTo(const dns::Message& m, const QHostAddress& to, quint16 port) {
-        for (const auto& p : toPackets(m))
+        for (const auto& p : mdnsSplitPackets(m))
             m_socket->writeDatagram(reinterpret_cast<const char*>(p.data()),
                                     static_cast<qint64>(p.size()), to, port);
     }
@@ -473,12 +477,19 @@ private:
         const Iface* iface = ifaceFor(dg);
         if (!q.authorities.empty() && !isOwnAddress(from)) resolveSimultaneousProbe(q, iface);
 
+        // RFC 6762 §11: only answer hosts on a local link. A query whose source is
+        // off-subnet is spoofed or routed in; a legacy-unicast reply would go to
+        // the address it claims.
+        if (!isLocalSender(dg)) return;
+
         const std::vector<dns::Record> records = currentRecords(iface);
         dns::Message resp = response();
+        std::vector<dns::Question> answered;
         bool allUnicast = !q.questions.empty();
         bool shared = false;
         for (const auto& question : q.questions) {
             allUnicast = allUnicast && question.unicastResponse;
+            const size_t answersBefore = resp.answers.size();
             if (question.rrclass != dns::kClassIn && question.rrclass != dns::kClassAny) continue;
             bool nameKnown = false;
             bool typeKnown = false;
@@ -498,6 +509,7 @@ private:
                         !containsRecord(resp.answers, r))
                         resp.answers.push_back(r);
             }
+            if (resp.answers.size() > answersBefore) answered.push_back(question);
         }
         if (resp.answers.empty()) return;
         addAdditionals(resp, records);
@@ -506,7 +518,7 @@ private:
         // back, echoing ID and questions, short TTLs, no cache-flush bits (§6.7).
         if (fromPort != m_port) {
             resp.id = q.id;
-            resp.questions = q.questions;
+            resp.questions = answered;   // not the whole query: nothing to reflect
             for (auto& question : resp.questions) question.unicastResponse = false;
             for (auto* section : {&resp.answers, &resp.additionals}) {
                 for (auto& r : *section) {
@@ -702,6 +714,17 @@ private:
             for (const auto& e : i.v4)
                 if (dg.senderAddress().isInSubnet(e.ip(), e.prefixLength())) return &i;
         return nullptr;
+    }
+
+    // Whether a query's source could really be on one of our links: this machine,
+    // an IPv6 link-local address, or an IPv4 address inside an interface's subnet.
+    bool isLocalSender(const QNetworkDatagram& dg) const {
+        const QHostAddress a = dg.senderAddress();
+        if (a.isLoopback() || a.isLinkLocal()) return true;
+        for (const auto& i : m_ifaces)
+            for (const auto& e : i.v4)
+                if (a.isInSubnet(e.ip(), e.prefixLength())) return true;
+        return false;
     }
 
     bool isOwnAddress(const QHostAddress& a) const {

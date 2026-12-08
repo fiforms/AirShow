@@ -389,6 +389,33 @@ TEST(CastOfferTest, DropsStreamsWithInvalidMandatoryFields) {
     EXPECT_FALSE(airshow::cast::parseOffer(notOffer).has_value());
 }
 
+TEST(CastOfferTest, RejectsOutOfRangeSsrcPayloadTypeAndDuplicateSsrc) {
+    QJsonObject msg = chromeStyleOffer();
+    QJsonObject body = msg["offer"].toObject();
+    QJsonArray streams = body["supportedStreams"].toArray();
+    QJsonObject negative = streams[0].toObject(); negative["ssrc"] = -1.0;
+    QJsonObject huge     = streams[1].toObject(); huge["ssrc"] = 1e20;
+    QJsonObject badPt    = streams[2].toObject(); badPt["rtpPayloadType"] = 200;
+    QJsonObject frac     = streams[2].toObject(); frac["ssrc"] = 12.5;
+    for (const QJsonObject& bad : {negative, huge, badPt, frac}) {
+        QJsonObject m = msg;
+        QJsonObject b = body;
+        b["supportedStreams"] = QJsonArray{bad};
+        m["offer"] = b;
+        const auto offer = airshow::cast::parseOffer(m);
+        ASSERT_TRUE(offer.has_value());
+        EXPECT_TRUE(offer->streams.empty());
+    }
+    QJsonObject dup = streams[1].toObject();
+    dup["ssrc"] = streams[2].toObject()["ssrc"];   // video 1 and video 2 share an SSRC
+    streams[1] = dup;
+    body["supportedStreams"] = streams;
+    msg["offer"] = body;
+    const auto offer = airshow::cast::parseOffer(msg);
+    ASSERT_TRUE(offer.has_value());
+    EXPECT_EQ(offer->streams.size(), 2u);   // the second of the pair is dropped
+}
+
 // ── Cast Streaming: receiver loopback (we play Chrome's sender role) ─────────
 
 namespace {
@@ -918,6 +945,19 @@ TEST(CastReceiverTest, StandaloneHostAuthAndApproval) {
         R"({"type":"LOAD","requestId":7,"media":{"contentId":"http://10.0.0.2:8010/t"}})"));
     ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
     EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED");
+
+    // A local file or loopback URL is refused before the host is asked (finding 14).
+    host.playOk = true;
+    const size_t playedBefore = host.played.size();
+    for (const char* bad : {"file:///etc/passwd", "http://127.0.0.1:631/admin"}) {
+        got.clear();
+        const QByteArray body = QByteArray(R"({"type":"LOAD","requestId":8,"media":{"contentId":")") +
+                                bad + R"("}})";
+        sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media", body.constData()));
+        ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+        EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED") << bad;
+    }
+    EXPECT_EQ(host.played.size(), playedBefore) << "the host was asked to play a refused URL";
 
     sock.disconnectFromHost();
     ASSERT_TRUE(spinUntil([&] { return host.connected == 0; }));

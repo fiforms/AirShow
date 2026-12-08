@@ -1,4 +1,6 @@
 #pragma once
+#include <mutex>
+#include <utility>
 #include "protocol/ProtocolHandler.h"
 #include <atomic>
 #include <string>
@@ -85,16 +87,18 @@ private:
     DiscoveryManager* m_discoveryManager = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
     SessionArbiter*   m_arbiter          = nullptr;
-    // GstElement pointers stored as void* to keep GStreamer headers out of this header.
-    // Cast to GstElement* in the .cpp where GStreamer headers are included.
-    void*             m_videoAppsrc      = nullptr;
-    void*             m_audioAppsrc      = nullptr;
     std::string       m_deviceId;
     std::string       m_keyfilePath;
+    // Written on UxPlay's httpd thread (onReportClientRequest), read on its
+    // connection threads and cleared by stop() on the main thread: always go
+    // through setCurrentDevice()/currentDevice(), which hold m_deviceMutex.
+    mutable std::mutex m_deviceMutex;
     std::string       m_currentDeviceName;  // set by onReportClientRequest
     std::string       m_currentDeviceId;
-    bool              m_running          = false;
-    bool              m_audioCapsSet     = false;
+    void setCurrentDevice(std::string name, std::string id);
+    std::pair<std::string, std::string> currentDevice() const;   // {name, id}
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_audioCapsSet{false};   // written by stop() and both callback threads
     // Open RAOP connections. iOS often opens a second, short-lived socket (e.g. on
     // another IPv6 address) alongside the real session; only the last close ends it.
     std::atomic<int>  m_activeConnections{0};

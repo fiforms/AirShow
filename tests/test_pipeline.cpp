@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 #include "pipeline/MediaPipeline.h"
+#include "protocol/MediaUriPolicy.h"
 #include "pipeline/DecoderInfo.h"
 
 // Headless CI machines (e.g. the Windows runner) have no audio output device, so
@@ -406,4 +407,186 @@ TEST_F(PipelineTest, test_cast_opus_audio_branch) {
     }
     gst_object_unref(bus);
     pipeline.stopCast();
+}
+
+// ── appsrc references (security review finding 9) ────────────────────────────
+// Protocol threads reference the appsrcs per push; the pipeline may be stopped on
+// the main thread at any time.
+
+TEST_F(PipelineTest, appsrc_refs_follow_the_pipeline_lifetime) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    airshow::MediaPipeline pipeline;
+    EXPECT_EQ(pipeline.refVideoAppsrc(), nullptr);
+    ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* v = pipeline.refVideoAppsrc();
+    GstElement* a = pipeline.refAudioAppsrc();
+    ASSERT_NE(v, nullptr);
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(v, pipeline.videoAppsrc());
+    pipeline.stop();
+    EXPECT_EQ(pipeline.refVideoAppsrc(), nullptr);
+    EXPECT_EQ(pipeline.refAudioAppsrc(), nullptr);
+    // A reference taken earlier stays valid memory after stop(); pushing fails, not crashes.
+    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 16, nullptr);
+    EXPECT_NE(gst_app_src_push_buffer(GST_APP_SRC(v), buf), GST_FLOW_OK);
+    gst_object_unref(v);
+    gst_object_unref(a);
+}
+
+// Finding 11: a second init must keep the running pipeline, not replace (and leak) it.
+TEST_F(PipelineTest, init_appsrc_pipeline_twice_keeps_the_first) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    airshow::MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* first = pipeline.refVideoAppsrc();
+    ASSERT_NE(first, nullptr);
+    EXPECT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* second = pipeline.refVideoAppsrc();
+    EXPECT_EQ(first, second);
+    gst_object_unref(first);
+    gst_object_unref(second);
+    pipeline.stop();
+}
+
+TEST_F(PipelineTest, pushing_from_another_thread_while_stopping_is_safe) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    for (int round = 0; round < 5; ++round) {
+        airshow::MediaPipeline pipeline;
+        ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+        std::atomic<bool> go{true};
+        std::thread pusher([&] {
+            while (go) {
+                if (GstElement* src = pipeline.refVideoAppsrc()) {
+                    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 64, nullptr);
+                    gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+                    gst_object_unref(src);
+                }
+                if (GstElement* src = pipeline.refAudioAppsrc()) {
+                    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 64, nullptr);
+                    gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+                    gst_object_unref(src);
+                }
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        pipeline.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        go = false;
+        pusher.join();
+    }
+}
+
+// ── Volume/mute are readable from any thread (security review finding 13) ───
+// DLNA's GetVolume runs on a libupnp thread while the main thread rebuilds the
+// URI pipeline; the values must not come from the GStreamer element.
+TEST_F(PipelineTest, volume_and_mute_reads_survive_uri_pipeline_rebuilds) {
+    VideoPolicyGuard guard;
+    airshow::MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setVolume(0.25);
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 0.25);
+    pipeline.setMuted(true);
+    EXPECT_TRUE(pipeline.isMuted());
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 0.0);
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));   // a new volume element starts at 1.0
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 1.0);
+
+    std::atomic<bool> go{true};
+    std::thread reader([&] {
+        while (go) {
+            const double v = pipeline.getVolume();
+            EXPECT_GE(v, 0.0);
+            EXPECT_LE(v, 1.0);
+            (void)pipeline.isMuted();
+        }
+    });
+    for (int i = 0; i < 20; ++i) {
+        ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+        pipeline.setVolume(0.5);
+        pipeline.setMuted(i % 2);
+    }
+    go = false;
+    reader.join();
+    pipeline.stop();
+    EXPECT_DOUBLE_EQ(pipeline.getVolume(), 1.0);
+}
+
+// ── Sender-supplied media URIs (security review finding 14) ─────────────────
+TEST(MediaUriPolicy, AllowsHttpHttpsRtspOnOtherHosts) {
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("http://192.168.1.5:8200/MediaItems/1.mp4"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("HTTPS://media.example.com/a%20b.mkv?x=1"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("rtsp://10.0.0.9/stream"));
+    EXPECT_TRUE(airshow::isAllowedRemoteMediaUri("http://[fde8::1]:8010/x"));
+}
+
+TEST(MediaUriPolicy, RefusesLocalFilesAndOtherSchemes) {
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("file:///etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("file://localhost/etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("/etc/passwd"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("ftp://10.0.0.2/a.mp4"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("v4l2:///dev/video0"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http:///nohost"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri(""));
+}
+
+TEST(MediaUriPolicy, RefusesLoopback) {
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.0.0.1:631/admin"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.1.2.3/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://localhost:8080/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://[::1]/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://0.0.0.0/"));
+    EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://[::ffff:127.0.0.1]/"));
+}
+
+// ── URI pipeline: repeated no-more-pads (security review finding 10) ─────────
+// The first no-more-pads drops the sink of a kind the stream lacks. Chained
+// Ogg/Icecast streams emit it again; that must not touch the freed sink.
+TEST_F(PipelineTest, test_uri_repeated_no_more_pads_is_safe) {
+    VideoPolicyGuard guard;
+    const std::string path = std::string(g_get_tmp_dir()) + "/airshow-nmp-test.mp4";
+    const std::string launch =
+        "videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 "
+        "! x264enc tune=zerolatency ! h264parse ! mp4mux ! filesink location=" + path;
+    GstElement* gen = gst_parse_launch(launch.c_str(), nullptr);
+    ASSERT_NE(gen, nullptr);
+    gst_element_set_state(gen, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(gen);
+    GstMessage* msg = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND,
+        static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS;
+    if (msg) gst_message_unref(msg);
+    gst_object_unref(bus);
+    gst_element_set_state(gen, GST_STATE_NULL);
+    gst_object_unref(gen);
+    if (!ok) GTEST_SKIP() << "could not generate a video-only test clip";
+
+    std::atomic<int> rendered{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage) { ++rendered; });
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setUri("file://" + path);
+    pipeline.playUri();
+    for (int i = 0; i < 500 && rendered < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_GE(rendered.load(), 3);   // the first no-more-pads has run: audio sink dropped
+
+    GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline.uriPipeline()), "urisrc");
+    ASSERT_NE(src, nullptr);
+    // Smoke test: ASan cannot see reads inside GStreamer's own (uninstrumented)
+    // code, so count GLib CRITICALs (a freed GObject usually triggers one). This
+    // passed on the pre-fix code too: the use-after-free was not reproduced, the
+    // fix is by reading the ownership of the raw pointers.
+    static std::atomic<int> criticals;
+    criticals = 0;
+    const GLogFunc prev = g_log_set_default_handler(
+        [](const gchar* domain, GLogLevelFlags level, const gchar* message, gpointer) {
+            if (level & (G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_ERROR)) ++criticals;
+            fprintf(stderr, "[glib %s] %s\n", domain ? domain : "?", message);
+        }, nullptr);
+    for (int i = 0; i < 3; ++i) g_signal_emit_by_name(src, "no-more-pads");
+    g_log_set_default_handler(prev, nullptr);
+    EXPECT_EQ(criticals.load(), 0) << "repeated no-more-pads touched a dropped sink";
+    gst_object_unref(src);
+    pipeline.stopUri();
+    std::remove(path.c_str());
 }

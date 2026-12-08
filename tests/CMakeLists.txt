@@ -161,6 +161,18 @@ if(WIN32)
 endif()
 gtest_discover_tests(test_airplay_pairing PROPERTIES TIMEOUT 60)
 
+add_executable(test_airplay_mirror test_airplay_mirror.cpp)
+target_include_directories(test_airplay_mirror PRIVATE ${UXPLAY_LIB_DIR})
+target_link_libraries(test_airplay_mirror PRIVATE
+  GTest::gtest
+  Qt6::Core Qt6::Network
+  airplay PkgConfig::PLIST OpenSSL::SSL OpenSSL::Crypto
+)
+if(WIN32)
+  target_link_libraries(test_airplay_mirror PRIVATE ws2_32)
+endif()
+gtest_discover_tests(test_airplay_mirror PROPERTIES TIMEOUT 60)
+
 add_executable(test_dlna
   test_dlna.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/DlnaHandler.cpp
@@ -379,3 +391,40 @@ add_executable(test_protocol_policy
 target_include_directories(test_protocol_policy PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_protocol_policy PRIVATE GTest::gtest_main Qt6::Core)
 gtest_discover_tests(test_protocol_policy TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
+
+# Security review — malformed network input and protocol-thread concurrency.
+# See docs/security-review.md. Tests named *_KnownBug_* document open findings.
+add_executable(test_malformed_input
+  test_malformed_input.cpp
+  ${CMAKE_SOURCE_DIR}/src/discovery/DnsMessage.cpp
+  ${CMAKE_SOURCE_DIR}/src/discovery/WifiDirectBeacon.cpp
+  ${CMAKE_SOURCE_DIR}/src/platform/WindowsFirewall.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/web/WebInterface.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
+  ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
+  ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/CastCredentials.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastAuth.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastReceiver.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastSession.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingOffer.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingReceiver.cpp
+  ${CAST_PROTO_SRCS}
+)
+target_include_directories(test_malformed_input PRIVATE
+  ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR} ${Protobuf_INCLUDE_DIRS})
+target_link_libraries(test_malformed_input PRIVATE
+  GTest::gtest_main
+  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST
+  OpenSSL::SSL OpenSSL::Crypto protobuf::libprotobuf)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(test_malformed_input PRIVATE PkgConfig::GIO)
+endif()
+qt_add_resources(test_malformed_input "cast_auth_malformed"
+  PREFIX "/cast"
+  BASE ${CMAKE_SOURCE_DIR}/resources/cast
+  FILES ${CMAKE_SOURCE_DIR}/resources/cast/cast-auth.json)
+gtest_discover_tests(test_malformed_input TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
