@@ -510,6 +510,15 @@ TEST_F(SecurityManagerCheckTest, KnownOnlyRejectsUnknownWithoutPrompt) {
     EXPECT_EQ(prompts, 0);
 }
 
+// forcePrompt asks even when requireApproval is off (and without it, does not ask)
+TEST_F(SecurityManagerCheckTest, ForcePromptOverridesSetting) {
+    settings->setRequireApproval(false);
+    manager->setApprovalTimeoutMs(300);
+    EXPECT_TRUE(manager->checkConnection("Stream", "RIST", "10.0.0.9", false));
+    EXPECT_FALSE(manager->checkConnection("Stream", "RIST", "10.0.0.9", false, true))
+        << "nobody answered, so it must be refused";
+}
+
 // --approval prompt asks even when the requireApproval setting is off
 TEST_F(SecurityManagerCheckTest, PromptModeOverridesSetting) {
     settings->setRequireApproval(false);

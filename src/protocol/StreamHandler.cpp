@@ -83,6 +83,9 @@ StreamHandler::Config StreamHandler::configFrom(const AppSettings& settings) {
     c.ristSecret     = settings.ristSecret();
     c.ristAesType    = settings.ristAesType();
     c.ristLatencyMs  = settings.ristLatency();
+    c.ristMulticastGroup     = settings.ristMulticastGroup();
+    c.ristMulticastInterface = settings.ristMulticastInterface();
+    c.ristMulticastSources   = settings.ristMulticastSources();
     return c;
 }
 
@@ -136,6 +139,21 @@ QString StreamHandler::validate(const Config& c) {
             return QStringLiteral("ristAesType must be 128 or 256");
         }
         if (c.ristLatencyMs < 0) return QStringLiteral("ristLatency must not be negative");
+        if (!c.ristMulticastGroup.isEmpty()) {
+            if (c.ristListenPort <= 0) {
+                return QStringLiteral("ristMulticastGroup needs ristListenPort");
+            }
+            if (!RistReceiver::isMulticastAddress(c.ristMulticastGroup.toStdString())) {
+                return QStringLiteral("ristMulticastGroup must be an IPv4 address in "
+                                      "224.0.0.0/4 or an IPv6 address in ff00::/8");
+            }
+        }
+        for (const QString& source : c.ristMulticastSources) {
+            if (!validSource(source)) {
+                return QStringLiteral("ristMulticastSources: '%1' is not an address or "
+                                      "CIDR range").arg(source);
+            }
+        }
         return {};
     }
     }
@@ -144,6 +162,38 @@ QString StreamHandler::validate(const Config& c) {
 
 bool StreamHandler::allowSender(const QHostAddress& address, bool hasPassphrase) {
     return hasPassphrase || SecurityManager::isLocalNetwork(address);
+}
+
+namespace {
+// "10.0.0.5" or "10.0.0.0/24" -> subnet; false if it is neither
+bool parseSource(const QString& text, QPair<QHostAddress, int>& subnet) {
+    if (text.contains(QLatin1Char('/'))) {
+        subnet = QHostAddress::parseSubnet(text);
+        return !subnet.first.isNull() && subnet.second >= 0;
+    }
+    QHostAddress a;
+    if (!a.setAddress(text)) return false;
+    subnet = {a, a.protocol() == QAbstractSocket::IPv4Protocol ? 32 : 128};
+    return true;
+}
+} // namespace
+
+bool StreamHandler::validSource(const QString& text) {
+    QPair<QHostAddress, int> subnet;
+    return parseSource(text, subnet);
+}
+
+bool StreamHandler::matchesSource(const QHostAddress& address, const QStringList& sources) {
+    QHostAddress a = address;
+    // An IPv4 sender may be reported as ::ffff:a.b.c.d
+    bool v4 = false;
+    const quint32 ip4 = a.toIPv4Address(&v4);
+    if (v4) a = QHostAddress(ip4);
+    for (const QString& source : sources) {
+        QPair<QHostAddress, int> subnet;
+        if (parseSource(source.trimmed(), subnet) && a.isInSubnet(subnet)) return true;
+    }
+    return false;
 }
 
 void StreamHandler::setArbiter(SessionArbiter* arbiter) {
@@ -212,7 +262,12 @@ bool StreamHandler::start() {
                      "when it was built) — RIST receiver not started");
             return false;
         }
-        if (m_config.ristListenPort > 0 && m_config.ristSecret.isEmpty()) {
+        if (!m_config.ristMulticastGroup.isEmpty() && m_config.ristMulticastSources.isEmpty()) {
+            qInfo("StreamHandler: RIST multicast has no ristMulticastSources: each sender "
+                  "will be asked about at a prompt");
+        }
+        if (m_config.ristListenPort > 0 && m_config.ristSecret.isEmpty() &&
+            m_config.ristMulticastGroup.isEmpty()) {
             qWarning("StreamHandler: RIST listener has no secret: the stream is unencrypted "
                      "and only senders on the local network are accepted "
                      "(set stream/ristSecret)");
@@ -324,6 +379,8 @@ void StreamHandler::beginSession() {
         rc.latencyMs = m_config.ristLatencyMs;
         if (rc.listen) {
             rc.port = m_config.ristListenPort;
+            rc.multicastGroup     = m_config.ristMulticastGroup.toStdString();
+            rc.multicastInterface = m_config.ristMulticastInterface.toStdString();
         } else {
             QString host;
             int port = 0;
@@ -333,15 +390,39 @@ void StreamHandler::beginSession() {
             m_peer = host;
         }
         const bool hasSecret = !m_config.ristSecret.isEmpty();
+        const bool multicast = rc.listen && !rc.multicastGroup.empty();
+        const QStringList sources = m_config.ristMulticastSources;
+        SecurityManager* security = m_security;
         MediaPipeline* pipeline = m_pipeline;
         RistReceiver::Callbacks cb;
         cb.onData = [pipeline](const uint8_t* data, size_t size) {
             pipeline->pushStreamData(data, size);
         };
         // librist thread: only reads immutable values and the atomic
-        cb.onPeerConnecting = [this, post, hasSecret](const std::string& address) {
+        cb.onPeerConnecting = [this, post, hasSecret, multicast, sources,
+                               security](const std::string& address) {
             if (m_otherActive) return false;
-            if (!allowSender(QHostAddress(QString::fromStdString(address)), hasSecret)) {
+            const QHostAddress sender(QString::fromStdString(address));
+            if (multicast) {
+                // Anyone can send to a group: the source list is the credential, else ask.
+                // The prompt blocks this librist thread until answered or it times out.
+                if (!sources.isEmpty()) {
+                    if (!matchesSource(sender, sources)) {
+                        qInfo("StreamHandler: RIST multicast sender %s is not in "
+                              "ristMulticastSources — ignored", address.c_str());
+                        return false;
+                    }
+                } else if (!security ||
+                           !security->checkConnection(QStringLiteral("RIST multicast stream from %1")
+                                                          .arg(QString::fromStdString(address)),
+                                                      QStringLiteral("RIST"),
+                                                      QString::fromStdString(address),
+                                                      /*remember=*/false, /*forcePrompt=*/true)) {
+                    qInfo("StreamHandler: RIST multicast sender %s was not approved",
+                          address.c_str());
+                    return false;
+                }
+            } else if (!allowSender(sender, hasSecret)) {
                 return false;
             }
             post(MediaPipeline::StreamEvent::PeerConnected, address);

@@ -1,5 +1,6 @@
 #include "settings/AppSettings.h"
 #include <QSettings>
+#include <QRegularExpression>
 #include <QSysInfo>
 #include <QUrl>
 
@@ -183,6 +184,24 @@ int AppSettings::ristAesType() const {
 int AppSettings::ristLatency() const {
     QSettings s;
     return s.value(QStringLiteral("stream/ristLatency"), 300).toInt();
+}
+
+QString AppSettings::ristMulticastGroup() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristMulticastGroup")).toString().trimmed();
+}
+
+QString AppSettings::ristMulticastInterface() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristMulticastInterface")).toString().trimmed();
+}
+
+QStringList AppSettings::ristMulticastSources() const {
+    QSettings s;
+    // An INI value with commas reads back as a list; join it and split on commas and spaces
+    const QString text = s.value(QStringLiteral("stream/ristMulticastSources"))
+                             .toStringList().join(QLatin1Char(','));
+    return text.split(QRegularExpression(QStringLiteral("[,\\s]+")), Qt::SkipEmptyParts);
 }
 
 // ---------------------------------------------------------------------------

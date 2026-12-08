@@ -4,6 +4,7 @@
 #include <QHostAddress>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <atomic>
@@ -16,6 +17,7 @@ class ConnectionBridge;
 class SessionArbiter;
 class AppSettings;
 class RistReceiver;
+class SecurityManager;
 
 // Network video stream receiver: shows an SRT or RIST stream the way the other
 // protocols show a mirrored screen. It either listens for a sender to connect (OBS,
@@ -34,6 +36,9 @@ class RistReceiver;
 // passphrase is the credential; this is how WAN contribution links work). If a
 // stream id is configured, senders must present it. Enabling the receiver in the
 // settings is the user's consent, so there is no approval prompt.
+// A RIST multicast listener is the exception: anyone who can send to the group could
+// reach the screen, so each sender must be in ristMulticastSources or be approved at
+// a prompt (which appears even if requireApproval is off, and is not remembered).
 class StreamHandler : public QObject, public ProtocolHandler {
     Q_OBJECT
 public:
@@ -54,6 +59,12 @@ public:
         QString ristSecret;
         int     ristAesType = 128;
         int     ristLatencyMs = 300;
+        // Multicast listener (needs ristListenPort): join this group. A sender is let in
+        // only if its address is in ristMulticastSources (no prompt), else the user is
+        // asked, always, whatever the requireApproval setting says.
+        QString     ristMulticastGroup;
+        QString     ristMulticastInterface;
+        QStringList ristMulticastSources;   // addresses or CIDR ranges
 
         Protocol protocol() const {
             if (srtListenPort > 0 || !srtUrl.isEmpty()) return Protocol::Srt;
@@ -88,6 +99,14 @@ public:
     // Whether a listener takes a sender at this address (see class comment)
     static bool allowSender(const QHostAddress& address, bool hasPassphrase);
 
+    // Whether address is listed in sources (addresses or CIDR ranges)
+    static bool matchesSource(const QHostAddress& address, const QStringList& sources);
+    // Error text if text isn't an address or CIDR range ("" = fine)
+    static bool validSource(const QString& text);
+
+    // For the approval prompt a multicast sender gets when no source list is set
+    void setSecurityManager(SecurityManager* sm) { m_security = sm; }
+
     // ProtocolHandler. start() succeeds without listening if the receiver is
     // disabled in the settings; isRunning() tells them apart.
     bool        start() override;
@@ -108,6 +127,7 @@ private:
 
     ConnectionBridge* m_bridge   = nullptr;
     SessionArbiter*   m_arbiter  = nullptr;
+    SecurityManager*  m_security = nullptr;
     void releaseScreen();
     MediaPipeline*    m_pipeline = nullptr;
     Config            m_config;

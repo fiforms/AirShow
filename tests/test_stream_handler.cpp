@@ -301,6 +301,37 @@ TEST(StreamHandlerRistTest, ValidatesConfig) {
     EXPECT_TRUE(StreamHandler::validate(c).isEmpty());
 }
 
+TEST(StreamHandlerRistTest, ValidatesMulticastConfig) {
+    StreamHandler::Config c;
+    c.ristListenPort = 9000;
+    c.ristMulticastGroup = "239.1.1.1";
+    EXPECT_EQ(StreamHandler::validate(c), "");
+    c.ristMulticastGroup = "10.0.0.5";
+    EXPECT_NE(StreamHandler::validate(c), "");
+    c.ristMulticastGroup = "239.1.1.1";
+    c.ristMulticastSources = {"10.0.0.5", "192.168.1.0/24", "fd00::1"};
+    EXPECT_EQ(StreamHandler::validate(c), "");
+    c.ristMulticastSources = {"10.0.0.5", "banana"};
+    EXPECT_NE(StreamHandler::validate(c), "");
+    c.ristMulticastSources = {"10.0.0.0/99"};
+    EXPECT_NE(StreamHandler::validate(c), "");
+    // a group needs a listener
+    StreamHandler::Config caller;
+    caller.ristUrl = "rist://host:9000";
+    caller.ristMulticastGroup = "239.1.1.1";
+    EXPECT_NE(StreamHandler::validate(caller), "");
+}
+
+TEST(StreamHandlerRistTest, MatchesMulticastSources) {
+    const QStringList sources = {"10.0.0.5", "192.168.1.0/24"};
+    EXPECT_TRUE(StreamHandler::matchesSource(QHostAddress("10.0.0.5"), sources));
+    EXPECT_TRUE(StreamHandler::matchesSource(QHostAddress("192.168.1.77"), sources));
+    EXPECT_TRUE(StreamHandler::matchesSource(QHostAddress("::ffff:10.0.0.5"), sources));
+    EXPECT_FALSE(StreamHandler::matchesSource(QHostAddress("10.0.0.6"), sources));
+    EXPECT_FALSE(StreamHandler::matchesSource(QHostAddress("192.168.2.1"), sources));
+    EXPECT_FALSE(StreamHandler::matchesSource(QHostAddress("10.0.0.5"), {}));
+}
+
 TEST(StreamHandlerRistTest, SrtWinsWhenBothAreConfigured) {
     StreamHandler::Config c;
     c.srtListenPort = 9000;
@@ -345,6 +376,35 @@ TEST(StreamHandlerRistTest, ListenerShowsSenderOnHud) {
     EXPECT_TRUE(waitUntil([&] { return !f.bridge.isConnected(); }, 4500))
         << "HUD still showing a frozen picture";
     f.handler.stop();
+}
+
+// Multicast: the source list decides, with no prompt (there is no SecurityManager here,
+// so a sender outside the list, or any sender when there is no list, is refused)
+TEST(StreamHandlerRistTest, MulticastSourceListDecides) {
+    NEED_ENCODER_PLUGINS();
+    for (const char* sources : {"203.0.113.9", "", "0.0.0.0/0"}) {
+        Fixture f;
+        const int port = freePort();
+        auto c = ristListening(port);
+        c.ristProfile = "simple";
+        c.ristMulticastGroup = "239.255.77.2";
+        c.ristMulticastInterface = "lo";
+        if (*sources) c.ristMulticastSources = {sources};
+        f.handler.setConfig(c);
+        ASSERT_TRUE(f.handler.start());
+        RistSender tx(true, port, {}, 128, RIST_PROFILE_SIMPLE, "239.255.77.2", "lo");
+        ASSERT_TRUE(tx.ok());
+        TsSource video(tx);
+        video.start();
+        const bool shown = waitUntil([&] { return f.bridge.isConnected(); }, 6000);
+        if (std::string(sources) == "0.0.0.0/0") {
+            if (!shown) GTEST_SKIP() << "no multicast delivery here";
+            EXPECT_EQ(f.bridge.protocol(), "RIST");
+        } else {
+            EXPECT_FALSE(shown) << "sender outside the list (or no list, no prompt) was shown";
+        }
+        f.handler.stop();
+    }
 }
 
 TEST(StreamHandlerRistTest, EncryptedListener) {
