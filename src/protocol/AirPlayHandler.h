@@ -85,10 +85,6 @@ private:
     DiscoveryManager* m_discoveryManager = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
     SessionArbiter*   m_arbiter          = nullptr;
-    // GstElement pointers stored as void* to keep GStreamer headers out of this header.
-    // Cast to GstElement* in the .cpp where GStreamer headers are included.
-    void*             m_videoAppsrc      = nullptr;
-    void*             m_audioAppsrc      = nullptr;
     std::string       m_deviceId;
     std::string       m_keyfilePath;
     std::string       m_currentDeviceName;  // set by onReportClientRequest

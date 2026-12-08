@@ -142,7 +142,7 @@ void AirPlayHandler::setMediaPipeline(MediaPipeline* pipeline) {
     m_pipeline = pipeline;
     // Do NOT call initAppsrcPipeline here — the QML video item is not yet available
     // (sceneGraphInitialized hasn't fired). ReceiverWindow calls initAppsrcPipeline(videoItem)
-    // after the GL context is ready. m_videoAppsrc/m_audioAppsrc are fetched lazily in
+    // after the GL context is ready. The appsrcs are fetched (referenced) per frame in
     // onVideoFrame/onAudioFrame via m_pipeline->videoAppsrc() / audioAppsrc().
 }
 
@@ -319,8 +319,6 @@ void AirPlayHandler::stop() {
         m_raop = nullptr;
     }
     m_running       = false;
-    m_videoAppsrc   = nullptr;
-    m_audioAppsrc   = nullptr;
     m_audioCapsSet  = false;
     m_activeConnections = 0;
     m_currentDeviceName.clear();
@@ -332,18 +330,19 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
     auto* data       = static_cast<video_decode_struct*>(rawData);
     // Fetch appsrc lazily — initAppsrcPipeline is called after sceneGraphInitialized,
     // which happens after setMediaPipeline. Cache it once available.
-    if (!m_videoAppsrc && m_pipeline) {
-        m_videoAppsrc = m_pipeline->videoAppsrc();
-    }
-    auto* videoAppsrc = static_cast<GstElement*>(m_videoAppsrc);
+    // Take a reference per frame (never cache it): the pipeline may be torn down
+    // on the main thread at any moment, and a push to a stopped appsrc just fails.
+    GstElement* videoAppsrc = m_pipeline ? m_pipeline->refVideoAppsrc() : nullptr;
 
     if (!videoAppsrc || !data || data->data_len <= 0) {
+        if (videoAppsrc) gst_object_unref(videoAppsrc);
         return;
     }
 
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, static_cast<gsize>(data->data_len), nullptr);
     if (!buf) {
         g_warning("AirPlayHandler::onVideoFrame — gst_buffer_new_allocate failed (len=%d)", data->data_len);
+        gst_object_unref(videoAppsrc);
         return;
     }
     gst_buffer_fill(buf, 0, data->data, static_cast<gsize>(data->data_len));
@@ -363,23 +362,23 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
         g_warning("AirPlayHandler::onVideoFrame — push_buffer failed frame #%d ret=%d (%s)",
                   s_videoFrameCount, ret, gst_flow_get_name(ret));
     }
+    gst_object_unref(videoAppsrc);
 }
 
 void AirPlayHandler::onAudioFrame(void* rawData) {
     auto* data        = static_cast<audio_decode_struct*>(rawData);
     // Fetch appsrc lazily — same deferred-init pattern as onVideoFrame.
-    if (!m_audioAppsrc && m_pipeline) {
-        m_audioAppsrc = m_pipeline->audioAppsrc();
-    }
-    auto* audioAppsrc = static_cast<GstElement*>(m_audioAppsrc);
+    GstElement* audioAppsrc = m_pipeline ? m_pipeline->refAudioAppsrc() : nullptr;
 
     if (!audioAppsrc || !data || data->data_len <= 0) {
+        if (audioAppsrc) gst_object_unref(audioAppsrc);
         return;
     }
 
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, static_cast<gsize>(data->data_len), nullptr);
     if (!buf) {
         g_warning("AirPlayHandler::onAudioFrame — gst_buffer_new_allocate failed (len=%d)", data->data_len);
+        gst_object_unref(audioAppsrc);
         return;
     }
     gst_buffer_fill(buf, 0, data->data, static_cast<gsize>(data->data_len));
@@ -389,6 +388,7 @@ void AirPlayHandler::onAudioFrame(void* rawData) {
     if (ret != GST_FLOW_OK) {
         g_warning("AirPlayHandler::onAudioFrame — gst_app_src_push_buffer failed (ret=%d)", ret);
     }
+    gst_object_unref(audioAppsrc);
 }
 
 void AirPlayHandler::onConnTeardown(bool* teardown_96, bool* teardown_110) {
@@ -479,8 +479,6 @@ void AirPlayHandler::onConnectionDestroy() {
         }, Qt::QueuedConnection);
     }
     // Reset per-session state so next connection starts clean
-    m_videoAppsrc  = nullptr;
-    m_audioAppsrc  = nullptr;
     m_audioCapsSet = false;
 }
 

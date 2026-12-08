@@ -639,6 +639,7 @@ void MediaPipeline::setDecoderSelectedCallback(DecoderSelectedCallback cb) {
 
 void MediaPipeline::stop() {
     if (m_pipeline) {
+        unpublishAppsrcs();   // before anything is torn down
         shutdownHwFallback(m_appsrcHw);
         gst_element_set_state(m_pipeline, GST_STATE_NULL);
         if (GstBus* bus = gst_element_get_bus(m_pipeline)) {
@@ -648,8 +649,6 @@ void MediaPipeline::stop() {
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
-        m_videoAppsrc = nullptr;
-        m_audioAppsrc = nullptr;
     }
     if (m_decoderPipeline) {
         gst_element_set_state(m_decoderPipeline, GST_STATE_NULL);
@@ -986,8 +985,6 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
 
     m_pipeline    = pipeline;
     m_audioSink   = audioSink;
-    m_videoAppsrc = videoAppsrc;
-    m_audioAppsrc = audioAppsrc;
 
     // A software decoder swapped in after a hardware failure needs the stream's
     // SPS/PPS, which the sender only sends once: have h264parse repeat them at
@@ -1039,12 +1036,32 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
-        m_videoAppsrc = nullptr;
-        m_audioAppsrc = nullptr;
         return false;
     }
 
+    // Only now may other threads push into the appsrcs
+    {
+        std::lock_guard<std::mutex> lock(m_appsrcMutex);
+        m_videoAppsrc = videoAppsrc;
+        m_audioAppsrc = audioAppsrc;
+    }
     return true;
+}
+
+void MediaPipeline::unpublishAppsrcs() {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    m_videoAppsrc = nullptr;
+    m_audioAppsrc = nullptr;
+}
+
+GstElement* MediaPipeline::refVideoAppsrc() const {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    return m_videoAppsrc ? GST_ELEMENT(gst_object_ref(m_videoAppsrc)) : nullptr;
+}
+
+GstElement* MediaPipeline::refAudioAppsrc() const {
+    std::lock_guard<std::mutex> lock(m_appsrcMutex);
+    return m_audioAppsrc ? GST_ELEMENT(gst_object_ref(m_audioAppsrc)) : nullptr;
 }
 
 // ── Phase 5: URI-based pipeline (uridecodebin) ────────────────────────────────
@@ -1394,14 +1411,18 @@ double MediaPipeline::getVolume() const {
 }
 
 void MediaPipeline::setAudioCaps(const char* capsString) {
-    if (!m_audioAppsrc || !capsString) return;
+    if (!capsString) return;
+    GstElement* appsrc = refAudioAppsrc();
+    if (!appsrc) return;
     GstCaps* caps = gst_caps_from_string(capsString);
     if (!caps) {
         g_warning("MediaPipeline::setAudioCaps — invalid caps string: %s", capsString);
+        gst_object_unref(appsrc);
         return;
     }
-    g_object_set(m_audioAppsrc, "caps", caps, nullptr);
+    g_object_set(appsrc, "caps", caps, nullptr);
     gst_caps_unref(caps);
+    gst_object_unref(appsrc);
 }
 
 // ── onElementAdded — static member (used by Plan 03 decoder detection) ───────

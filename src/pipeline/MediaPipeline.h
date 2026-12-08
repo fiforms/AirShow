@@ -107,8 +107,20 @@ public:
 
     // Accessors for protocol handlers to push encoded buffers into the pipeline.
     // Valid after initAppsrcPipeline() returns true; null otherwise.
-    GstElement* videoAppsrc() const { return m_videoAppsrc; }
-    GstElement* audioAppsrc() const { return m_audioAppsrc; }
+    //
+    // videoAppsrc()/audioAppsrc() return a borrowed pointer: only for the thread
+    // that also calls stop()/initAppsrcPipeline() (the Qt main thread), or for a
+    // null check.
+    //
+    // From any other thread (AirPlay's RAOP thread) use refVideoAppsrc()/
+    // refAudioAppsrc(): they return a new reference (null if there is no running
+    // appsrc pipeline) that the caller must gst_object_unref() after pushing. A
+    // pipeline torn down meanwhile makes the push fail instead of touching freed
+    // memory. Do not cache the result across sessions.
+    GstElement* videoAppsrc() const { std::lock_guard<std::mutex> l(m_appsrcMutex); return m_videoAppsrc; }
+    GstElement* audioAppsrc() const { std::lock_guard<std::mutex> l(m_appsrcMutex); return m_audioAppsrc; }
+    GstElement* refVideoAppsrc() const;
+    GstElement* refAudioAppsrc() const;
 
     // Set audio caps dynamically when codec type is known (avoids caps negotiation delays).
     // capsString examples:
@@ -251,6 +263,10 @@ private:
     GstElement* m_pipeline        = nullptr;
     GstElement* m_decoderPipeline = nullptr;
     GstElement* m_audioSink       = nullptr;
+    // Guarded by m_appsrcMutex: published once the pipeline is PLAYING, cleared
+    // before it is torn down
+    void unpublishAppsrcs();
+    mutable std::mutex m_appsrcMutex;
     GstElement* m_videoAppsrc     = nullptr;
     GstElement* m_audioAppsrc     = nullptr;
     bool        m_muted           = false;

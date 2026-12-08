@@ -407,3 +407,55 @@ TEST_F(PipelineTest, test_cast_opus_audio_branch) {
     gst_object_unref(bus);
     pipeline.stopCast();
 }
+
+// ── appsrc references (security review finding 9) ────────────────────────────
+// Protocol threads reference the appsrcs per push; the pipeline may be stopped on
+// the main thread at any time.
+
+TEST_F(PipelineTest, appsrc_refs_follow_the_pipeline_lifetime) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    airshow::MediaPipeline pipeline;
+    EXPECT_EQ(pipeline.refVideoAppsrc(), nullptr);
+    ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* v = pipeline.refVideoAppsrc();
+    GstElement* a = pipeline.refAudioAppsrc();
+    ASSERT_NE(v, nullptr);
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(v, pipeline.videoAppsrc());
+    pipeline.stop();
+    EXPECT_EQ(pipeline.refVideoAppsrc(), nullptr);
+    EXPECT_EQ(pipeline.refAudioAppsrc(), nullptr);
+    // A reference taken earlier stays valid memory after stop(); pushing fails, not crashes.
+    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 16, nullptr);
+    EXPECT_NE(gst_app_src_push_buffer(GST_APP_SRC(v), buf), GST_FLOW_OK);
+    gst_object_unref(v);
+    gst_object_unref(a);
+}
+
+TEST_F(PipelineTest, pushing_from_another_thread_while_stopping_is_safe) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    for (int round = 0; round < 5; ++round) {
+        airshow::MediaPipeline pipeline;
+        ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+        std::atomic<bool> go{true};
+        std::thread pusher([&] {
+            while (go) {
+                if (GstElement* src = pipeline.refVideoAppsrc()) {
+                    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 64, nullptr);
+                    gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+                    gst_object_unref(src);
+                }
+                if (GstElement* src = pipeline.refAudioAppsrc()) {
+                    GstBuffer* buf = gst_buffer_new_allocate(nullptr, 64, nullptr);
+                    gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+                    gst_object_unref(src);
+                }
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        pipeline.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        go = false;
+        pusher.join();
+    }
+}
