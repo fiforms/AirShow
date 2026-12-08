@@ -7,8 +7,10 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
 # The unit tests open network ports and probe GStreamer hardware decoders,
 # which is unreliable in build chroots; CI runs them on every push instead.
+# debhelper passes -DFETCHCONTENT_FULLY_DISCONNECTED=ON, but trixie's libupnp (1.14)
+# is below AIRSHOW_MIN_LIBUPNP, so CMake must fetch the hash-pinned pupnp source.
 override_dh_auto_configure:
-	dh_auto_configure -- -DBUILD_TESTING=OFF
+	dh_auto_configure -- -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
 
 override_dh_auto_test:
 
