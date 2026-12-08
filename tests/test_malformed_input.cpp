@@ -649,7 +649,7 @@ TEST(CastFraming, GarbageProtobufsAreIgnored) {
 
 // Before approval, every LAUNCH/CONNECT is serialised into m_heldMessages with
 // no cap and no timeout, so an unapproved peer can grow receiver memory freely.
-TEST(CastApproval, KnownBug_HeldMessagesAreUnbounded) {
+TEST(CastApproval, HeldMessagesAreBoundedAndPeerIsDropped) {
     const auto& creds = castCreds();
     if (!creds.isAvailableAt(uint64_t(QDateTime::currentSecsSinceEpoch())))
         GTEST_SKIP() << "built-in Cast credentials unavailable";
@@ -680,9 +680,12 @@ TEST(CastApproval, KnownBug_HeldMessagesAreUnbounded) {
         if (i % 50 == 0) spinFor(10);
     }
     spinFor(1000);
-    const size_t grown = heapInUse() - before;
+    // Signed: the heap may end up below where it started once the peer is dropped.
+    const auto grown = static_cast<std::ptrdiff_t>(heapInUse()) - static_cast<std::ptrdiff_t>(before);
     // ~60 MB sent; anything beyond a few MB retained means it is all being held.
-    EXPECT_LT(grown, size_t(16) << 20) << "held " << (grown >> 20) << " MiB for an unapproved peer";
+    EXPECT_LT(grown, std::ptrdiff_t(16) << 20) << "held " << (grown >> 20) << " MiB for an unapproved peer";
+    EXPECT_TRUE(spinUntil([&] { return sock.state() == QAbstractSocket::UnconnectedState; }, 2000))
+        << "a peer that floods messages awaiting approval should be dropped";
     receiver.stop();
 }
 
