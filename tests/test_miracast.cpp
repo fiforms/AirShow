@@ -1251,6 +1251,10 @@ TEST(MiracastHandlerTest, ResponseWithNegativeCseqIsIgnored) {
     QTcpSocket* src = rtspServer.nextPendingConnection();
     ASSERT_NE(src, nullptr);
 
+    // The handler's own connect completes after the server sees the connection (slower on
+    // Windows); let it settle so that state change is not mistaken for the response's effect.
+    ASSERT_TRUE(waitUntil([&] { return handler.state() == MiracastHandler::State::NegotiatingM1; }));
+
     src->write("RTSP/1.0 200 OK\r\nCSeq: -1\r\nPublic: org.wfa.wfd1.0\r\n\r\n");
     src->flush();
     const auto before = handler.state();
