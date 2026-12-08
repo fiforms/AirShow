@@ -32,12 +32,21 @@ AirShow rewrites the file when it saves something (for example a remembered devi
 
 AirShow also stores remembered devices here (`trustedDevices`, `trustedDeviceNames`, `pinPairedClients`). Manage them with `airshow --list-remembered` and `--forget-remembered` rather than by hand.
 
+## `[video]`
+
+Applies to every protocol. See *Video size and hardware acceleration* in the [README](../README.md#video-size-and-hardware-acceleration).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `maxResolution` | `1080` | Largest video height shown, in pixels: `720`, `1080`, `1440`, `2160` (or `4k`), any number of 120 or more, or `none` for no limit. Larger frames are scaled down to fit `height × 16/9` by `height` (either way up), keeping their shape; smaller video is not enlarged. `--max-resolution` overrides for one run |
+| `hardwareAcceleration` | `true` | Use GPU video decoding and conversion where available. `false` forces software decoding in every protocol. `--no-hw-accel` turns it off for one run |
+
 ## `[miracast]`
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `wifiDirectBeacon` | `true` | Appear in Windows Connect (Win+K); Linux only. `--no-beacon` turns it off for one run |
-| `maxResolution` | `auto` | `1080`, `720` or `auto` (720 on ARM boards without hardware decode) |
+| `maxResolution` | `auto` | The video size the source is asked to send: `1080`, `720` or `auto` (720 on ARM boards without hardware decode). The size shown is limited separately by `maxResolution` under `[video]` |
 
 ## `[stream]`
 

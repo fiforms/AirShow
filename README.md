@@ -106,6 +106,28 @@ airshow --policy closed --enable airplay     # only AirPlay
 
 A command-line switch that changes nothing, such as `--disable dlna` under `--policy closed` (everything is off already) or `--enable cast` under `open`, stops AirShow from starting, because it usually means the policy isn't what you think. The same name in both `--enable` and `--disable` is an error too. In the settings file, a line that changes nothing is only logged as a warning. An unknown name is an error, so a typo can't leave a protocol on by accident. AirShow logs which protocols are on at startup.
 
+### Video size and hardware acceleration
+
+Two settings apply to every protocol (AirPlay, Cast, DLNA, Miracast, SRT/RIST and the AirShow sender).
+
+**Largest video size.** Frames bigger than the limit are scaled down before they are drawn, keeping their shape; smaller video is never enlarged. The limit is a height in pixels (the frame must fit in `height × 16/9` by `height`, either way up, so a vertical phone video fits too). The default is 1080. A 4K/60 clip decoded in hardware still has to be copied to the CPU for drawing: scaling it first is what keeps that affordable (a rotated 4K/60 HEVC clip used about 30% CPU at 1080 and could not play in real time without it).
+
+```ini
+[video]
+maxResolution=1080     ; 720, 1080, 1440, 2160 (or 4k), or none for no limit
+```
+
+For one run: `airshow --max-resolution 720` (or `none`). The command line overrides the settings file. This is the size AirShow *shows*; what a Miracast source is asked to *send* is `maxResolution` under `[miracast]`.
+
+**Hardware acceleration.** Where the GPU supports it (VA-API on Intel and AMD, the `va` GStreamer plugin: `vah264dec`, `vah265dec`, ...), AirShow decodes H.264 and similar video on the GPU, and converts, rotates and scales it there too. To turn that off in every protocol and use software decoding only, for example when a driver misbehaves:
+
+```ini
+[video]
+hardwareAcceleration=false
+```
+
+For one run: `airshow --no-hw-accel`. AirShow logs the choices at startup (`Video: max height 1080, hardware acceleration on`) and the decoder it picked for each session (`H.264 decoder: vah264dec`).
+
 ### Android (Wi-Fi Direct)
 
 Android phones that still offer Miracast (Samsung Smart View and DeX, and "Screen mirroring" on several other brands; not Pixels, which only offer Google Cast) don't use the network you're on. They form a Wi-Fi Direct link with the receiver and stream over it. On Linux, with the beacon on (above), AirShow shows up in the phone's list under its receiver name and accepts these connections:
