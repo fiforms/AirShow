@@ -742,6 +742,9 @@ int main(int argc, char* argv[]) {
     discovery.setWifiDirectSourceHandler(nullptr);  // the handler goes with protocolManager
     webInterface.stop();
     protocolManager.stopAll();
+    // No pipeline may deliver frames once the window's video item is gone
+    pipeline.setVideoFrameCallback(nullptr);
+    pipeline.stop();
     discovery.stop();
     upnpAdvertiser.stop();
     airshow::ensureConfigHeader();  // after the last save: QSettings drops comments

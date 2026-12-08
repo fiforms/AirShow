@@ -19,6 +19,7 @@
 #include <QHostAddress>
 #include <QUrl>
 #include <QTimer>
+#include <QThread>
 
 #include <algorithm>
 #include <cstdio>
@@ -93,7 +94,9 @@ void DlnaHandler::stop() {
     if (!m_running) return;
 
     // Stop URI pipeline if a DLNA session is active
-    QMetaObject::invokeMethod(this, [this]() {
+    // Run it now when already on our own thread: a queued call would never run
+    // if the event loop has ended (shutdown), leaving the pipeline playing.
+    auto teardown = [this]() {
         m_progressTimer->stop();
         m_positionNs = -1;
         m_durationNs = -1;
@@ -112,7 +115,11 @@ void DlnaHandler::stop() {
         }
         // Clear connection bridge state
         screenReleased();
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread())
+        teardown();
+    else
+        QMetaObject::invokeMethod(this, teardown, Qt::QueuedConnection);
 
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
