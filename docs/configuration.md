@@ -47,11 +47,31 @@ Applies to every protocol. See *Video size and hardware acceleration* in the [RE
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `wifiDirectBeacon` | `true` | Appear in Windows Connect (Win+K); Linux only. `--no-beacon` turns it off for one run |
+| `dropWifi` | `auto` | Linux with NetworkManager only. Whether to disconnect the normal Wi-Fi network while an Android phone's Wi-Fi Direct link forms: `auto` leaves Wi-Fi alone until a link has failed while Wi-Fi was connected, then disconnects for the next attempt; `always` disconnects every time; `never` never does. The network stays down for the whole session. `--keep-wifi` means `never` for one run. See *Android (Wi-Fi Direct)* in the [README](../README.md#android-wi-fi-direct) |
 | `maxResolution` | `auto` | The video size the source is asked to send: `1080`, `720` or `auto` (720 on ARM boards without hardware decode). The size shown is limited separately by `maxResolution` under `[video]` |
+
+## `[protocols]`
+
+Which protocols run. See *Choosing protocols* in the [README](../README.md#choosing-protocols).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `policy` | `open` | For protocols not listed below: `open` turns them on (including ones added in later versions), `closed` turns them off. `--policy` overrides for one run |
+| `airplay`, `cast`, `dlna`, `miracast`, `wifi-direct`, `airshow` | by `policy` | `true` or `false` to switch that protocol on or off regardless of the policy. `wifi-direct` needs `miracast`. `--enable` and `--disable` override for one run |
 
 ## `[stream]`
 
 SRT and RIST stream receiving, off until set up. The keys (`srtListenPort`, `srtUrl`, `srtPassphrase`, `srtKeyLength`, `srtStreamId`, `srtLatency`, `ristListenPort`, `ristUrl`, `ristProfile`, `ristSecret`, `ristAesType`, `ristLatency`) are described on the [SRT and RIST streams](streams.md) page.
+
+## Written by AirShow
+
+These keys hold identifiers and state AirShow creates on its own. Leave them alone; deleting one just makes AirShow generate a new one (senders then see a new device).
+
+| Key | Meaning |
+|-----|---------|
+| `airplay/pi`, `cast/id`, `miracast/container_id` | Stable IDs this receiver announces over AirPlay, Cast and Miracast |
+| `dlna/udn` | The receiver's stable DLNA identity |
+| `miracast/wifiDirectRestore/*` | wpa_supplicant settings saved while the Wi-Fi Direct beacon runs (Linux), so they can be put back if AirShow exits uncleanly |
 
 ## `[app]`
 
