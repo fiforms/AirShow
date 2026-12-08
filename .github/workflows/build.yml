@@ -75,10 +75,22 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
             libavahi-client-dev libavahi-compat-libdnssd-dev \
-            libupnp-dev librist-dev libplist-dev libssl-dev \
+            libupnp-dev libplist-dev libssl-dev \
             libprotobuf-dev protobuf-compiler \
             libgtest-dev libgmock-dev \
-            libgl1-mesa-dev libxkbcommon-dev libxcb-cursor0
+            libgl1-mesa-dev libxkbcommon-dev libxcb-cursor0 \
+            meson
+
+      - name: Build librist
+        # Ubuntu 22.04 has no librist-dev package (it first appears in 24.04).
+        run: |
+          git clone --depth 1 --branch v0.2.10 https://code.videolan.org/rist/librist.git "$RUNNER_TEMP/librist"
+          meson setup "$RUNNER_TEMP/librist/build" "$RUNNER_TEMP/librist" \
+            --buildtype=release --prefix=/usr/local --libdir=lib \
+            -Dtest=false -Dbuilt_tools=false
+          sudo ninja -C "$RUNNER_TEMP/librist/build" install
+          sudo ldconfig
+          pkg-config --modversion librist
 
       - name: Install Qt 6.8
         uses: jurplel/install-qt-action@v4
