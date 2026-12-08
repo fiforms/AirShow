@@ -90,6 +90,71 @@ QString AppSettings::miracastMaxResolution() const {
 }
 
 // ---------------------------------------------------------------------------
+// Network stream receiver (SRT)
+// ---------------------------------------------------------------------------
+
+int AppSettings::srtListenPort() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtListenPort"), 0).toInt();
+}
+
+QString AppSettings::srtUrl() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtUrl")).toString().trimmed();
+}
+
+QString AppSettings::srtPassphrase() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtPassphrase")).toString();
+}
+
+int AppSettings::srtKeyLength() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtKeyLength"), 16).toInt();
+}
+
+QString AppSettings::srtStreamId() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtStreamId")).toString();
+}
+
+int AppSettings::srtLatency() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/srtLatency"), 100).toInt();
+}
+
+int AppSettings::ristListenPort() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristListenPort"), 0).toInt();
+}
+
+QString AppSettings::ristUrl() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristUrl")).toString().trimmed();
+}
+
+QString AppSettings::ristProfile() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristProfile"), QStringLiteral("main"))
+        .toString().trimmed().toLower();
+}
+
+QString AppSettings::ristSecret() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristSecret")).toString();
+}
+
+int AppSettings::ristAesType() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristAesType"), 128).toInt();
+}
+
+int AppSettings::ristLatency() const {
+    QSettings s;
+    return s.value(QStringLiteral("stream/ristLatency"), 300).toInt();
+}
+
+// ---------------------------------------------------------------------------
 // Security settings (Phase 7 / D-11)
 // ---------------------------------------------------------------------------
 

@@ -14,6 +14,7 @@ A free, open-source, cross-platform screen mirroring receiver. Turn any computer
 | **Google Cast** | Chrome browser (desktop) | Implemented (Cast Streaming receiver), needs device testing |
 | **Miracast** | Windows 10/11, Android (Samsung Smart View / DeX and other Wi-Fi Direct sources) | Working on Linux receivers (tested with Windows 11, and a Samsung Galaxy S23 Ultra to a Raspberry Pi 4); see [Miracast discovery](#miracast-discovery-linux) and [Android](#android-wi-fi-direct) |
 | **DLNA** | Any DLNA controller app | Working (needs device testing) |
+| **SRT / RIST stream** | OBS, ffmpeg, vMix, hardware encoders, or any SRT or RIST server | Working, off until configured; see [SRT and RIST streams](docs/streams.md) |
 
 ## Features
 
@@ -40,6 +41,10 @@ Prebuilt builds are on the [Releases](https://github.com/zitlem/AirShow/releases
 | Debian 13 / Raspberry Pi OS (arm64, amd64) | `airshow_<version>_arm64.deb` / `_amd64.deb` | `sudo apt install ./airshow_*.deb`, then run `airshow` (installed, not in place) |
 
 Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service where there is one (macOS, Avahi on Linux, Bonjour on Windows if installed) and otherwise answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
+
+### Configuration
+
+AirShow has no settings screen; settings live in a file you edit by hand (on Linux, `~/.config/AirShow/AirShow.conf`). AirShow prints `Using config from ...` at startup and for `--help`, and the file starts with a comment pointing to the list of options. See [docs/configuration.md](docs/configuration.md) for every option.
 
 ### Miracast discovery (Linux)
 
@@ -137,6 +142,10 @@ maxResolution=1080
 
 **What others can do.** Like with a TV, anyone in Wi-Fi range can start a Wi-Fi Direct connection to the receiver; whether mirroring starts is then up to the approval prompt (or PIN). The Wi-Fi Direct link only reaches this computer, not your network. One phone can be connected at a time.
 
+### SRT and RIST streams
+
+AirShow can show a live SRT or RIST video stream, listening for a sender or connecting out to a stream server. It is off until you set it up in the settings file. See [docs/streams.md](docs/streams.md) for setup, options and security.
+
 ## Build from source
 
 ### Linux (Ubuntu/Debian)
@@ -219,6 +228,7 @@ src/
     DlnaHandler.h              # DLNA DMR via libupnp
     CastHandler.h              # Google Cast via CASTV2 protobuf (TLS on port 8009)
     MiracastHandler.h          # Miracast over Infrastructure (MS-MICE)
+    StreamHandler.h            # SRT stream receiver (listen or poll)
   discovery/                  # mDNS/SSDP service advertisement
     DiscoveryManager.h         # Advertises all protocols
     WifiDirectBeacon.h         # Wi-Fi Direct discovery for Windows Win+K (Linux, via wpa_supplicant)
@@ -293,6 +303,7 @@ ctest -R test_airplay
 ctest -R test_dlna
 ctest -R test_cast
 ctest -R test_miracast
+ctest -R test_stream
 ctest -R test_security
 ```
 

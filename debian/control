@@ -15,6 +15,7 @@ Build-Depends:
  libavahi-compat-libdnssd-dev,
  libglib2.0-dev,
  libupnp-dev,
+ librist-dev,
  libplist-dev,
  libssl-dev,
  libprotobuf-dev,

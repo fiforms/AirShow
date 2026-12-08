@@ -15,6 +15,8 @@
 #include "ui/ConnectionBridge.h"
 #include "ui/SessionHooks.h"
 #include "settings/AppSettings.h"
+#include "settings/ConfigFile.h"
+#include <cstdio>
 #include "settings/RememberedDevices.h"
 #include "ui/QuitKeys.h"
 #include "security/SecurityManager.h"
@@ -28,6 +30,7 @@
 #include "protocol/MiracastHandler.h"
 #include "discovery/WifiDirectBeacon.h"
 #include "protocol/AirShowHandler.h"
+#include "protocol/StreamHandler.h"
 #include "protocol/ProtocolManager.h"
 #include "web/WebInterface.h"
 
@@ -228,6 +231,7 @@ int main(int argc, char* argv[]) {
             QCoreApplication::setOrganizationName("AirShow");
             QCoreApplication::setApplicationName("AirShow");
             QCoreApplication app(argc, argv);
+            std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
             airshow::AppSettings settings;
             QTextStream out(stdout);
             QTextStream err(stderr);
@@ -247,6 +251,10 @@ int main(int argc, char* argv[]) {
     // Wayland app_id (and the .desktop file it maps to): lets compositor window
     // rules and kiosk scripts match AirShow's window.
     QGuiApplication::setDesktopFileName(QStringLiteral("airshow"));
+
+    // Before parsing, so --help shows it too
+    std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
+    airshow::ensureConfigHeader();  // --help doesn't reach the event loop
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("AirShow screen mirroring receiver"));
@@ -355,6 +363,7 @@ int main(int argc, char* argv[]) {
     quitOnSignals(app);
 #endif
 
+    airshow::keepConfigHeader(&app);
     airshow::AppSettings settings;
 
     // Phase 7: SecurityManager — must outlive all protocol handlers.
@@ -450,6 +459,9 @@ int main(int argc, char* argv[]) {
 
     airshow::MediaPipeline pipeline;
     airshow::ReceiverWindow window(pipeline, settings);
+    // ReceiverWindow sets the video callback after the scene graph is up, later than
+    // a stream listener builds its pipeline
+    pipeline.expectVideoOutput();
 
     // Pre-register the QML video item slot.
     // ReceiverWindow::load() calls pipeline.setQmlVideoItem(videoItem) again with
@@ -594,6 +606,13 @@ int main(int argc, char* argv[]) {
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
     }
 
+    // Network video stream receiver (SRT): off unless [stream] is set in the settings
+    {
+        auto streamHandler = std::make_unique<airshow::StreamHandler>(window.connectionBridge());
+        streamHandler->setConfig(airshow::StreamHandler::configFrom(settings));
+        protocolManager.addHandler(std::move(streamHandler));
+    }
+
     // Start DLNA advertisement now that DlnaHandler is wired via setDlnaHandler (D-02)
     if (on("dlna") && !upnpAdvertiser.start()) {
         qWarning("DLNA advertisement failed — renderer will not appear in DLNA controllers");
@@ -648,5 +667,6 @@ int main(int argc, char* argv[]) {
     protocolManager.stopAll();
     discovery.stop();
     upnpAdvertiser.stop();
+    airshow::ensureConfigHeader();  // after the last save: QSettings drops comments
     return result;
 }
