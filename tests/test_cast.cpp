@@ -389,6 +389,33 @@ TEST(CastOfferTest, DropsStreamsWithInvalidMandatoryFields) {
     EXPECT_FALSE(airshow::cast::parseOffer(notOffer).has_value());
 }
 
+TEST(CastOfferTest, RejectsOutOfRangeSsrcPayloadTypeAndDuplicateSsrc) {
+    QJsonObject msg = chromeStyleOffer();
+    QJsonObject body = msg["offer"].toObject();
+    QJsonArray streams = body["supportedStreams"].toArray();
+    QJsonObject negative = streams[0].toObject(); negative["ssrc"] = -1.0;
+    QJsonObject huge     = streams[1].toObject(); huge["ssrc"] = 1e20;
+    QJsonObject badPt    = streams[2].toObject(); badPt["rtpPayloadType"] = 200;
+    QJsonObject frac     = streams[2].toObject(); frac["ssrc"] = 12.5;
+    for (const QJsonObject& bad : {negative, huge, badPt, frac}) {
+        QJsonObject m = msg;
+        QJsonObject b = body;
+        b["supportedStreams"] = QJsonArray{bad};
+        m["offer"] = b;
+        const auto offer = airshow::cast::parseOffer(m);
+        ASSERT_TRUE(offer.has_value());
+        EXPECT_TRUE(offer->streams.empty());
+    }
+    QJsonObject dup = streams[1].toObject();
+    dup["ssrc"] = streams[2].toObject()["ssrc"];   // video 1 and video 2 share an SSRC
+    streams[1] = dup;
+    body["supportedStreams"] = streams;
+    msg["offer"] = body;
+    const auto offer = airshow::cast::parseOffer(msg);
+    ASSERT_TRUE(offer.has_value());
+    EXPECT_EQ(offer->streams.size(), 2u);   // the second of the pair is dropped
+}
+
 // ── Cast Streaming: receiver loopback (we play Chrome's sender role) ─────────
 
 namespace {

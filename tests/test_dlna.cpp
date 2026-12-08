@@ -74,6 +74,13 @@ TEST(DlnaHandlerTest, ParseTimeStringBasic) {
     EXPECT_EQ(airshow::DlnaHandler::parseTimeString("1:23:45"), expected);
 }
 
+TEST(DlnaHandlerTest, ParseTimeStringRejectsOverflowAndNegatives) {
+    for (const char* bad : {"99999999999:00:00", "2147483647:59:59", "-1:00:00", "0:-5:00",
+                            "0:61:00", "0:00:75", "100000:00:00"})
+        EXPECT_EQ(airshow::DlnaHandler::parseTimeString(bad), 0) << bad;
+    EXPECT_EQ(airshow::DlnaHandler::parseTimeString("1:02:03"), (3600 + 120 + 3) * GST_SECOND);
+}
+
 TEST(DlnaHandlerTest, ParseTimeStringZero) {
     EXPECT_EQ(airshow::DlnaHandler::parseTimeString("0:00:00"), (gint64)0);
 }

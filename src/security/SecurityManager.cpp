@@ -176,6 +176,13 @@ bool SecurityManager::checkConnection(const QString& deviceName,
     bool acquired = false;
     for (int waited = 0; !acquired && !m_stopping && waited < m_approvalTimeoutMs; waited += 100)
         acquired = req->semaphore.tryAcquire(1, std::min(100, m_approvalTimeoutMs - waited));
+    if (!acquired) {
+        int expected = 0;
+        if (!req->state.compare_exchange_strong(expected, 2)) {
+            // resolveApproval() answered just now; its release is on the way.
+            acquired = req->semaphore.tryAcquire(1, 1000);
+        }
+    }
     return acquired && req->approved;
 }
 
@@ -223,6 +230,11 @@ void SecurityManager::resolveApproval(const QString& requestId, bool approved) {
     if (syncIt != m_pendingRequests.end()) {
         auto req = syncIt.value();
         m_pendingRequests.erase(syncIt);
+        int expected = 0;
+        if (!req->state.compare_exchange_strong(expected, 1)) {
+            qDebug("SecurityManager: ignoring a late answer for a request that was given up");
+            return;
+        }
         req->approved = approved;
         if (approved && req->remember && !req->deviceIdentifier.isEmpty()) {
             m_settings.addTrustedDevice(req->deviceIdentifier, req->deviceName, req->protocol);

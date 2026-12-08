@@ -3,6 +3,8 @@
 
 #include "cast/CastStreamingOffer.h"
 
+#include <algorithm>
+#include <cmath>
 #include <QJsonArray>
 #include <QJsonValue>
 
@@ -44,8 +46,13 @@ std::optional<CastStream> parseStream(const QJsonObject& o) {
         return std::nullopt;
     }
     s.index          = o.value(QStringLiteral("index")).toInt();
-    s.senderSsrc     = static_cast<uint32_t>(o.value(QStringLiteral("ssrc")).toDouble());
-    s.rtpPayloadType = o.value(QStringLiteral("rtpPayloadType")).toInt();
+    // JSON numbers are doubles: converting one outside uint32's range is undefined
+    // behaviour, so check first. The RTP payload type is 7 bits.
+    const double ssrc = o.value(QStringLiteral("ssrc")).toDouble();
+    if (!(ssrc >= 0.0 && ssrc <= 4294967295.0) || ssrc != std::floor(ssrc)) return std::nullopt;
+    s.senderSsrc     = static_cast<uint32_t>(ssrc);
+    s.rtpPayloadType = o.value(QStringLiteral("rtpPayloadType")).toInt(-1);
+    if (s.rtpPayloadType < 0 || s.rtpPayloadType > 127) return std::nullopt;
     s.codec          = o.value(QStringLiteral("codecName")).toString().toLower().toStdString();
     s.rtpTimebase    = parseTimebase(o.value(QStringLiteral("timeBase")).toString());
     s.channels       = o.value(QStringLiteral("channels"))
@@ -90,7 +97,12 @@ std::optional<CastOffer> parseOffer(const QJsonObject& message) {
     const QJsonArray streams = message.value(QStringLiteral("offer")).toObject()
                                    .value(QStringLiteral("supportedStreams")).toArray();
     for (const QJsonValue& v : streams) {
-        if (auto s = parseStream(v.toObject())) offer.streams.push_back(*s);
+        auto s = parseStream(v.toObject());
+        if (!s) continue;
+        // Two streams with one SSRC could not be told apart on the wire.
+        const bool duplicate = std::any_of(offer.streams.begin(), offer.streams.end(),
+            [&](const CastStream& o) { return o.senderSsrc == s->senderSsrc; });
+        if (!duplicate) offer.streams.push_back(*s);
     }
     return offer;
 }

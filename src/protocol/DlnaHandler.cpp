@@ -415,9 +415,12 @@ const char* DlnaHandler::transportStateString() const {
 
 // static
 gint64 DlnaHandler::parseTimeString(const std::string& t) {
-    int h = 0, m = 0, s = 0;
-    if (sscanf(t.c_str(), "%d:%d:%d", &h, &m, &s) != 3) return 0;
-    return (gint64)(h * 3600 + m * 60 + s) * GST_SECOND;
+    // Parsed as 64-bit and range-checked: %d overflows on a huge field, and a
+    // negative or out-of-range value would seek to a nonsense position.
+    long long h = 0, m = 0, s = 0;
+    if (sscanf(t.c_str(), "%lld:%lld:%lld", &h, &m, &s) != 3) return 0;
+    if (h < 0 || h > 99999 || m < 0 || m > 59 || s < 0 || s > 59) return 0;
+    return static_cast<gint64>(h * 3600 + m * 60 + s) * GST_SECOND;
 }
 
 // static

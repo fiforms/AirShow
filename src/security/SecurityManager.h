@@ -25,6 +25,10 @@ struct ApprovalRequest {
     QString    deviceIdentifier;
     QSemaphore semaphore{0};    // Starts locked; released by resolveApproval()
     bool       approved{false};
+    // 0 = waiting, 1 = answered by resolveApproval(), 2 = the waiting thread gave
+    // up (timeout or shutdown). Whoever moves it off 0 first wins: a late answer
+    // to an abandoned request must not add the device to the trusted list.
+    std::atomic<int> state{0};
     bool       remember{true};  // add to the trusted list on approval
 };
 

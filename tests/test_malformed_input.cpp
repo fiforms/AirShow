@@ -944,6 +944,34 @@ TEST(SecurityShutdown, BlockedApprovalIsReleasedByBeginShutdown) {
 }
 
 
+// After the waiting thread gave up (timeout), a late "approve and remember" must
+// not add the device to the trusted list: its connection was refused.
+TEST(SecurityTimeout, LateApprovalOfATimedOutRequestIsNotRemembered) {
+    AppSettings settings;
+    settings.setRequireApproval(true);
+    SecurityManager security(settings);
+    security.setApprovalMode(SecurityManager::ApprovalMode::Prompt);
+    security.setApprovalTimeoutMs(150);
+    const QString id = QStringLiteral("airshow-test-late-approval");
+    settings.removeTrustedDevice(id);
+    QString requestId;
+    QObject::connect(&security, &SecurityManager::requestApproval,
+                     [&](const QString& rid, const QString&, const QString&) { requestId = rid; });
+    std::atomic<int> result{-1};
+    QThread* worker = QThread::create([&] {
+        result = security.checkConnection(QStringLiteral("x"), QStringLiteral("AirPlay"), id) ? 1 : 0;
+    });
+    worker->start();
+    ASSERT_TRUE(spinUntil([&] { return result.load() != -1; }, 3000));
+    EXPECT_EQ(result.load(), 0);
+    worker->wait();
+    delete worker;
+    ASSERT_FALSE(requestId.isEmpty());
+    security.resolveApproval(requestId, true);   // the user clicks Allow too late
+    EXPECT_FALSE(settings.trustedDevices().contains(id));
+    settings.removeTrustedDevice(id);
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // Web interface / APK download (finding 15)
 // ═════════════════════════════════════════════════════════════════════════════

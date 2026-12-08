@@ -1234,3 +1234,27 @@ TEST(MiracastMiceApproval, RepeatedSourceReadyQueuesOnePrompt) {
     EXPECT_EQ(prompts, 1);
     handler.stop();
 }
+
+// ── Response with CSeq -1 (security review, hygiene) ────────────────────────
+// Pending-request CSeqs start at -1; a response claiming -1 must not match a
+// request that was never sent and push the state machine ahead.
+TEST(MiracastHandlerTest, ResponseWithNegativeCseqIsIgnored) {
+    QTcpServer rtspServer;
+    ASSERT_TRUE(rtspServer.listen(QHostAddress::LocalHost, 0));
+    MiracastHandler handler(nullptr);
+    ASSERT_TRUE(handler.start()) << "port 7250 busy (is AirShow running?)";
+    QTcpSocket mice;
+    mice.connectToHost(QHostAddress::LocalHost, MiracastHandler::kMicePort);
+    ASSERT_TRUE(waitUntil([&] { return mice.state() == QAbstractSocket::ConnectedState; }));
+    mice.write(buildSourceReady(QStringLiteral("DESKTOP-TEST"), rtspServer.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtspServer.hasPendingConnections(); }));
+    QTcpSocket* src = rtspServer.nextPendingConnection();
+    ASSERT_NE(src, nullptr);
+
+    src->write("RTSP/1.0 200 OK\r\nCSeq: -1\r\nPublic: org.wfa.wfd1.0\r\n\r\n");
+    src->flush();
+    const auto before = handler.state();
+    waitUntil([&] { return handler.state() != before; }, 500);
+    EXPECT_EQ(handler.state(), before) << "a CSeq -1 response advanced the session";
+    handler.stop();
+}

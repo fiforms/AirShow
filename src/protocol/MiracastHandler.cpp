@@ -668,6 +668,12 @@ void MiracastHandler::handleRtspRequest(const RtspMessage& msg) {
 }
 
 void MiracastHandler::handleRtspResponse(const RtspMessage& msg) {
+    // Our pending-request CSeqs are -1 until the request is sent, so a response
+    // claiming CSeq -1 would match requests that were never made.
+    if (msg.cseq < 0) {
+        qDebug("Miracast: ignoring response with negative CSeq");
+        return;
+    }
     if (msg.cseq == m_teardownCseq && m_state == State::TearingDown) {
         qDebug("Miracast: TEARDOWN answered (%d) — closing", msg.statusCode);
         teardown();
