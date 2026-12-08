@@ -7,6 +7,10 @@ on:
         description: Build only the Debian trixie arm64 package (Raspberry Pi)
         type: boolean
         default: false
+      windows_only:
+        description: Build only the Windows job (also dumps stacks of tests that hang on exit)
+        type: boolean
+        default: false
 
 env:
   # v1.2.3 for tag builds, otherwise 0.0.0-<short sha>
@@ -15,7 +19,7 @@ env:
 jobs:
   linux:
     name: Linux tests (Ubuntu 26.04)
-    if: ${{ !inputs.arm64_only }}
+    if: ${{ !inputs.arm64_only && !inputs.windows_only }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +59,7 @@ jobs:
 
   linux-appimage:
     name: Linux AppImage (Ubuntu 22.04)
-    if: ${{ !inputs.arm64_only }}
+    if: ${{ !inputs.arm64_only && !inputs.windows_only }}
     # Oldest supported glibc: the AppImage runs on distros at least this new.
     runs-on: ubuntu-22.04
     steps:
@@ -132,6 +136,7 @@ jobs:
 
   debian:
     name: Debian package (trixie, ${{ matrix.arch }})
+    if: ${{ !inputs.windows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -190,7 +195,7 @@ jobs:
 
   macos:
     name: macOS (Homebrew, Apple Silicon)
-    if: ${{ !inputs.arm64_only }}
+    if: ${{ !inputs.arm64_only && !inputs.windows_only }}
     runs-on: macos-15
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -244,7 +249,7 @@ jobs:
             qt6-base:p qt6-declarative:p qt6-tools:p
             gstreamer:p gst-plugins-base:p gst-plugins-good:p
             gst-plugins-bad:p gst-plugins-ugly:p gst-libav:p
-            openssl:p libplist:p protobuf:p gtest:p spdlog:p
+            openssl:p libplist:p protobuf:p gtest:p spdlog:p gdb:p
 
       - name: Configure
         # MSYS2 has no libupnp package; CMake builds pupnp from source.
@@ -253,6 +258,32 @@ jobs:
       - name: Build
         # -k 0: report every compile error in one run
         run: cmake --build build -- -k 0
+
+      - name: Diagnose SRT tests that hang on exit
+        # Windows-only manual builds: run the tests that pass but never exit, and if the
+        # process is still alive afterwards, print every thread's stack to see what it waits on.
+        if: ${{ inputs.windows_only }}
+        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          exe=$(find build -name test_stream.exe | head -1)
+          echo "using $exe"
+          for t in WrongPassphraseShowsNothing UnencryptedSenderRefusedWhenPassphraseSet; do
+            echo "::group::StreamReceiveTest.$t"
+            "$exe" --gtest_filter="StreamReceiveTest.$t" > diag.log 2>&1 &
+            pid=$!
+            for i in $(seq 1 45); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+            tail -n 8 diag.log
+            if kill -0 $pid 2>/dev/null; then
+              echo "### still running after 45 s: the process hangs on exit"
+              gdb -p "$(cat /proc/$pid/winpid)" -batch -ex "thread apply all bt" 2>&1 | head -250
+              kill -9 $pid
+            else
+              echo "### exited normally"
+            fi
+            echo "::endgroup::"
+          done
 
       - name: Test
         env:
