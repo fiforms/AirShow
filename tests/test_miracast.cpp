@@ -997,10 +997,12 @@ TEST(MiracastHandlerTest, UnreachableRtspPortFreesReceiver) {
 
     MiceSession s;
     ASSERT_TRUE(s.start(deadPort));
-    // The MS-MICE connection is closed once the RTSP connection fails
+    // The MS-MICE connection is closed once the RTSP connection fails. The
+    // handler first gives the source kMiceCloseWaitMs (5 s) to close it, so
+    // wait well past that: an exact 5 s wait failed on slow runners (Windows CI).
     EXPECT_TRUE(waitUntil([&] {
         return s.mice.state() == QAbstractSocket::UnconnectedState;
-    }, 5000));
+    }, 10000));
     EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady));
 }
 
