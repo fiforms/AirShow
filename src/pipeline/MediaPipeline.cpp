@@ -727,6 +727,12 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
     GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
+    // Honour the file's rotation metadata (phone video): "auto" follows the
+    // image-orientation tag the demuxer sends. Optional: without videoflip the
+    // video still plays, just unrotated.
+    GstElement* videoFlip    = gst_element_factory_make("videoflip",     "uri-videoflip");
+    if (videoFlip) g_object_set(videoFlip, "video-direction", 8 /* auto */, nullptr);
+    else g_warning("MediaPipeline::initUriPipeline — videoflip missing, rotation metadata ignored");
     useAllCores(videoConvert);
     if (live && videoQueue) {
         g_object_set(videoQueue,
@@ -787,6 +793,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         uridecodebin, videoQueue, videoConvert, videoSink,
         audioConvert, audioResample, volume, audioSink,
         nullptr);
+    if (videoFlip) gst_bin_add(GST_BIN(pipeline), videoFlip);
 
     // Pre-link the static parts of audio chain: audioconvert ! audioresample ! volume ! autoaudiosink
     // These are linked now; uridecodebin audio pad will link to audioconvert's sink in pad-added
@@ -797,7 +804,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     }
 
     // Pre-link video chain: queue ! videoconvert ! videosink
-    if (!gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr)) {
+    const bool videoLinked = videoFlip
+        ? gst_element_link_many(videoQueue, videoFlip, videoConvert, videoSink, nullptr)
+        : gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr);
+    if (!videoLinked) {
         g_warning("MediaPipeline::initUriPipeline — failed to pre-link video chain");
         gst_object_unref(pipeline);
         return false;
