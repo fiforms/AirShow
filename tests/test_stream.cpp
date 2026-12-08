@@ -2,7 +2,7 @@
 // built from GStreamer's own srtsink (the receiver needs no Qt event loop).
 #include <gtest/gtest.h>
 
-#include <QGuiApplication>
+#include <QCoreApplication>
 #include <QUdpSocket>
 #include <gst/gst.h>
 
@@ -284,7 +284,7 @@ TEST(StreamReceiveTest, StopTearsDownAndCanRestart) {
 }
 
 int main(int argc, char** argv) {
-    QGuiApplication app(argc, argv);  // MediaPipeline.h pulls in QImage
+    QCoreApplication app(argc, argv);  // QImage needs no platform plugin; QGuiApplication would abort at build-time test discovery on headless CI
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
