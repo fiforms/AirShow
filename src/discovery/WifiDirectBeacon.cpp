@@ -45,7 +45,13 @@ QByteArray WifiDirectBeacon::buildMiceVendorExtension(const QString& hostName) {
     ext.append(static_cast<char>(0x01 | (0x1 << 2)));  // 0x05
 
     // Host Name attribute (0x2002): the name Windows resolves to reach TCP 7250
-    const QByteArray host = hostName.toUtf8();
+    // The length field is 16 bits: cut an over-long name (at a character boundary).
+    QByteArray host = hostName.toUtf8();
+    if (host.size() > 0xFFFF) {
+        int cut = 0xFFFF;   // back off until the first dropped byte starts a character
+        while (cut > 0 && (static_cast<uchar>(host[cut]) & 0xC0) == 0x80) --cut;
+        host.truncate(cut);
+    }
     appendBe16(ext, 0x2002);
     appendBe16(ext, static_cast<uint16_t>(host.size()));
     ext.append(host);

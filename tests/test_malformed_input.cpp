@@ -273,7 +273,7 @@ TEST(DnsParse, SurvivesMutationFuzzing) {
 
 // ── Serialiser: values that do not fit their length fields ──────────────────
 
-TEST(DnsSerialize, KnownBug_TxtRdataLongerThan65535WrapsRdlength) {
+TEST(DnsSerialize, TxtRdataLongerThan65535WrapsRdlength) {
     // 300 entries * 251 bytes = 75 300 bytes of TXT rdata: more than the 16-bit
     // RDLENGTH can hold. The serialiser writes rdlength & 0xFFFF, so the packet
     // it produces is corrupt (a peer reads the tail of the TXT as more records).
@@ -294,7 +294,7 @@ TEST(DnsSerialize, KnownBug_TxtRdataLongerThan65535WrapsRdlength) {
         << "-byte rdata with a 16-bit length; parse " << (back ? "misread it" : "rejected it");
 }
 
-TEST(DnsSerialize, KnownBug_NameLongerThan255BytesIsEmitted) {
+TEST(DnsSerialize, NameLongerThan255BytesIsEmitted) {
     // Labels are cut at 63 bytes but the 255-byte name limit is not enforced,
     // so the serialiser emits names its own parser (and every other resolver) rejects.
     dns::Name name;
@@ -313,6 +313,21 @@ TEST(DnsSerialize, TxtEntriesOver255BytesAreDropped) {
                                 {std::string(256, 'a'), "ok=1", std::string(65537, 'b')}, 1);
     ASSERT_EQ(r.rdata.size(), 5u);  // only "ok=1"
     EXPECT_EQ(r.rdata[0], 4);
+}
+
+TEST(DnsSerialize, CountsMatchWhenARecordIsLeftOut) {
+    dns::Name longName;
+    for (int i = 0; i < 6; ++i) longName.push_back(std::string(70, char('a' + i)));
+    dns::Message m;
+    m.flags = dns::kFlagResponse;
+    m.answers.push_back(dns::makeA(dns::parseName("ok.local"), 0x01020304, 120));
+    m.answers.push_back(dns::makeA(longName, 0x7F000001, 120));
+    m.additionals.push_back(dns::makePtr(dns::parseName("_x._tcp.local"), longName, 120));
+    const auto wire = dns::serialize(m);
+    const auto back = dns::parse(wire.data(), wire.size());
+    ASSERT_TRUE(back.has_value());
+    EXPECT_EQ(back->answers.size(), 1u);
+    EXPECT_TRUE(back->additionals.empty());
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -344,7 +359,7 @@ TEST(WifiDirectIe, ParseWfdRtspPortHandlesTruncationAndHugeLengths) {
     }
 }
 
-TEST(WifiDirectIe, KnownBug_HostNameOver65535BytesWrapsAttributeLength) {
+TEST(WifiDirectIe, HostNameOver65535BytesWrapsAttributeLength) {
     // The Host Name attribute has a 16-bit length. A 65 537-byte name is written
     // with length 65537 & 0xFFFF = 1 followed by all 65 537 bytes, so a parser
     // reads 1 byte of name and treats the remaining 65 536 as further attributes.
@@ -356,6 +371,17 @@ TEST(WifiDirectIe, KnownBug_HostNameOver65535BytesWrapsAttributeLength) {
     EXPECT_EQ(qsizetype(declared), ext.size() - 12)
         << "declared host-name length " << declared << " but " << (ext.size() - 12)
         << " bytes follow — the name must be truncated or refused";
+}
+
+TEST(WifiDirectIe, HostNameTruncationKeepsWholeCharacters) {
+    // 3-byte characters: 65 535 is a multiple of 3, so use a 2-byte one to force a cut mid-character.
+    QString host(1, QChar(0x00E9));                 // é, 2 bytes
+    host += QString(32767, QChar(0x00E9));          // 65 534 bytes, then one more é would end at 65 536
+    host += QString(5, QChar(0x00E9));
+    const QByteArray ext = WifiDirectBeacon::buildMiceVendorExtension(host);
+    const uint16_t declared = qFromBigEndian<quint16>(ext.constData() + 10);
+    EXPECT_EQ(qsizetype(declared), ext.size() - 12);
+    EXPECT_FALSE(QString::fromUtf8(ext.mid(12)).contains(QChar::ReplacementCharacter));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

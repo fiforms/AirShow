@@ -237,22 +237,52 @@ std::optional<Message> parse(const uint8_t* data, size_t size) {
     return m;
 }
 
+namespace {
+
+// Encoded length of a name without compression (labels cut at 63 bytes).
+size_t wireNameSize(const Name& n) {
+    size_t total = 1;  // the root label
+    for (const auto& label : n)
+        if (!label.empty()) total += std::min(label.size(), kMaxLabel) + 1;
+    return total;
+}
+
+// A record that cannot be written without corrupting the packet: a name over
+// 255 bytes (our own parser and every resolver reject it) or rdata that does
+// not fit the 16-bit RDLENGTH.
+bool canSerialize(const Record& r) {
+    if (wireNameSize(r.name) > 255) return false;
+    if (r.type == kPtr || r.type == kSrv) return wireNameSize(r.target) <= 255;
+    return r.rdata.size() <= 0xFFFF;
+}
+
+} // namespace
+
 std::vector<uint8_t> serialize(const Message& message) {
+    // Records and questions that cannot be encoded are left out, never truncated.
+    std::vector<Question> questions;
+    for (const auto& q : message.questions)
+        if (wireNameSize(q.name) <= 255) questions.push_back(q);
+    std::vector<Record> sections[3];
+    const std::vector<Record>* in[3] = {&message.answers, &message.authorities, &message.additionals};
+    for (int i = 0; i < 3; ++i)
+        for (const auto& r : *in[i])
+            if (canSerialize(r)) sections[i].push_back(r);
+
     Writer w;
     put16(w.out, message.id);
     put16(w.out, message.flags);
-    put16(w.out, static_cast<uint16_t>(message.questions.size()));
-    put16(w.out, static_cast<uint16_t>(message.answers.size()));
-    put16(w.out, static_cast<uint16_t>(message.authorities.size()));
-    put16(w.out, static_cast<uint16_t>(message.additionals.size()));
-    for (const auto& q : message.questions) {
+    put16(w.out, static_cast<uint16_t>(questions.size()));
+    put16(w.out, static_cast<uint16_t>(sections[0].size()));
+    put16(w.out, static_cast<uint16_t>(sections[1].size()));
+    put16(w.out, static_cast<uint16_t>(sections[2].size()));
+    for (const auto& q : questions) {
         w.name(q.name);
         put16(w.out, q.type);
         put16(w.out, static_cast<uint16_t>(q.rrclass | (q.unicastResponse ? 0x8000 : 0)));
     }
-    for (const auto& r : message.answers) w.record(r);
-    for (const auto& r : message.authorities) w.record(r);
-    for (const auto& r : message.additionals) w.record(r);
+    for (const auto& sec : sections)
+        for (const auto& r : sec) w.record(r);
     return std::move(w.out);
 }
 
