@@ -271,6 +271,36 @@ static std::pair<int, int> airplay4kOutputSize() {
     return rendered >= 5 ? std::pair<int, int>{width, height} : std::pair<int, int>{0, 0};
 }
 
+// A stream the hardware decoder cannot decode (4:4:4 H.264) still plays: the
+// pipeline swaps in software decoding. The keyframes are 4:4:4 throughout, so the
+// frames only appear if the fallback worked. (Without a VA decoder it is simply
+// the software path.)
+TEST_F(PipelineTest, test_airplay_hardware_decode_failure_falls_back) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    VideoPolicyGuard guard;
+    auto frames = encodeFrames(
+        "videotestsrc num-buffers=120 ! video/x-raw,format=Y444,width=640,height=360,framerate=30/1 "
+        "! x264enc tune=zerolatency key-int-max=10 ! video/x-h264,stream-format=byte-stream,"
+        "alignment=au,profile=high-4:4:4 ! appsink name=out sync=false");
+    if (frames.size() < 30u) GTEST_SKIP() << "x264enc unavailable?";
+
+    std::atomic<int> rendered{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage) { ++rendered; });
+    ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    pipeline.play();
+    for (const auto& f : frames) {
+        GstBuffer* buf = gst_buffer_new_memdup(f.bytes.data(), f.bytes.size());
+        if (!f.key) GST_BUFFER_FLAG_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT);
+        gst_app_src_push_buffer(GST_APP_SRC(pipeline.videoAppsrc()), buf);
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+    }
+    for (int i = 0; i < 300 && rendered < 5; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    pipeline.stop();
+    EXPECT_GE(rendered, 5) << "no 4:4:4 frame was shown";
+}
+
 // AirPlay mirroring: H.264 comes out as RGBA images, fitted to the default cap
 // (1080p) with the 16:9 shape intact, whichever decoder is used.
 TEST_F(PipelineTest, test_airplay_h264_4k_fits_default_cap) {

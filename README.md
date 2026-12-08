@@ -128,6 +128,8 @@ hardwareAcceleration=false
 
 For one run: `airshow --no-hw-accel`. AirShow logs the choices at startup (`Video: max height 1080, hardware acceleration on`) and the decoder it picked for each session (`H.264 decoder: vah264dec`).
 
+If the GPU decoder fails on a stream (an unsupported format such as 4:4:4 H.264, or a faulty driver), AirPlay, AirShow and Miracast print `hardware decoding failed, falling back to software decoding` and carry on in software for that session. The next session tries the GPU again.
+
 ### Android (Wi-Fi Direct)
 
 Android phones that still offer Miracast (Samsung Smart View and DeX, and "Screen mirroring" on several other brands; not Pixels, which only offer Google Cast) don't use the network you're on. They form a Wi-Fi Direct link with the receiver and stream over it. On Linux, with the beacon on (above), AirShow shows up in the phone's list under its receiver name and accepts these connections:

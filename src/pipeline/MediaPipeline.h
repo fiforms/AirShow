@@ -17,6 +17,31 @@
 
 namespace airshow {
 
+// Hardware-decode watchdog for one live pipeline with a fixed decoder (AirPlay /
+// AirShow appsrc, Miracast): when VA-API decoding fails, the decoder and video tail
+// are swapped for software ones and the stream carries on. See MediaPipeline.cpp.
+struct HwFallback {
+    // Set by the pipeline's init
+    const char* label = "";
+    const char* parse = "";          // element in front of the decoder (kept)
+    const char* decoder = "";
+    const char* decodeQueue = "";
+    const char* tail = "";
+    const char* sink = "";
+    std::vector<std::string> cycle;  // restarted around the swap, upstream first
+    bool wholePipeline = false;      // restart the whole pipeline instead (Miracast)
+    GstElement* pipeline = nullptr;  // not owned
+
+    std::atomic<bool>     gpu{false};     // this session decodes on the GPU
+    std::atomic<bool>     started{false}; // a fallback ran (or is shutting down)
+    std::atomic<bool>     cancel{false};
+    std::atomic<uint64_t> frames{0};      // decoded frames that reached the sink
+    std::atomic<uint64_t> inputs{0};      // encoded access units fed to the decoder
+    std::atomic<int64_t>  firstInputUs{0};
+    std::mutex            mutex;
+    std::thread           thread;
+};
+
 class MediaPipeline {
 public:
     // Process-wide video policy, set once at startup (before any pipeline is built).
@@ -221,6 +246,8 @@ public:
     GstElement* streamPipeline() const { return m_streamPipeline; }
 
 private:
+    HwFallback  m_appsrcHw;       // AirPlay / AirShow video
+    HwFallback  m_miracastHw;
     GstElement* m_pipeline        = nullptr;
     GstElement* m_decoderPipeline = nullptr;
     GstElement* m_audioSink       = nullptr;

@@ -269,6 +269,157 @@ guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* fa
     return kAutoplugTry;
 }
 
+
+// ── Hardware decode fallback ──────────────────────────────────────────────────
+// A VA-API decoder can refuse a stream (4:4:4 or 10-bit H.264, an unsupported
+// profile) or misbehave on a poorly supported GPU/driver. Live pipelines with a
+// fixed decoder (AirPlay, AirShow, Miracast) detect that and swap the decoder and
+// the GPU video tail for avdec_h264 and the CPU tail, then restart the stream:
+//  - an ERROR on the bus before the first frame, or from the decoder, its parser
+//    or the tail (the not-negotiated error of a refused stream is reported by an
+//    element far upstream, so "before the first frame" matters);
+//  - no decoded frame after 30 access units / 3 s (silent failure).
+// Per session: the next session tries the GPU again.
+void runSoftwareFallback(HwFallback& hw) {
+    GstElement* pipeline = hw.pipeline;
+    auto get = [&](const std::string& n) {
+        return gst_bin_get_by_name(GST_BIN(pipeline), n.c_str());
+    };
+    GstState cur = GST_STATE_NULL, pending = GST_STATE_VOID_PENDING;
+    gst_element_get_state(pipeline, &cur, &pending, 0);
+    const GstState target = pending != GST_STATE_VOID_PENDING ? pending : cur;
+
+    if (hw.wholePipeline) {
+        gst_element_set_state(pipeline, GST_STATE_READY);
+        gst_element_get_state(pipeline, nullptr, nullptr, 5 * GST_SECOND);
+    } else {
+        for (const auto& n : hw.cycle)
+            if (GstElement* e = get(n)) {
+                gst_element_set_state(e, GST_STATE_NULL);
+                gst_object_unref(e);
+            }
+    }
+    if (hw.cancel) return;
+
+    for (const char* old : {hw.decoder, hw.tail}) {
+        if (GstElement* e = get(old)) {
+            gst_element_set_state(e, GST_STATE_NULL);
+            gst_bin_remove(GST_BIN(pipeline), e);   // drops the bin's reference
+            gst_object_unref(e);
+        }
+    }
+    GstElement* dec  = gst_element_factory_make("avdec_h264", hw.decoder);
+    GstElement* tail = makeVideoTail(hw.tail, /*gpu=*/false, /*autoRotate=*/false);
+    GstElement* parse = get(hw.parse);
+    GstElement* dq    = get(hw.decodeQueue);
+    GstElement* sink  = get(hw.sink);
+    bool ok = dec && tail && parse && dq && sink;
+    if (ok) {
+        gst_bin_add_many(GST_BIN(pipeline), dec, tail, nullptr);
+        ok = gst_element_link_many(parse, dec, dq, tail, sink, nullptr);
+    }
+    if (parse) gst_object_unref(parse);
+    if (dq)    gst_object_unref(dq);
+    if (sink)  gst_object_unref(sink);
+    if (!ok) {
+        g_warning("MediaPipeline: %s — could not set up software decoding", hw.label);
+        return;
+    }
+    if (hw.cancel) return;
+
+    if (hw.wholePipeline) {
+        gst_element_set_state(pipeline, target);
+    } else {
+        gst_element_sync_state_with_parent(dec);
+        gst_element_sync_state_with_parent(tail);
+        for (auto it = hw.cycle.rbegin(); it != hw.cycle.rend(); ++it)   // downstream first
+            if (GstElement* e = get(*it)) {
+                gst_element_sync_state_with_parent(e);
+                gst_object_unref(e);
+            }
+    }
+    g_message("MediaPipeline: %s — software decoding active", hw.label);
+}
+
+void triggerSoftwareFallback(HwFallback& hw) {
+    if (hw.started.exchange(true)) return;
+    g_warning("MediaPipeline: hardware decoding failed, falling back to software decoding (%s)",
+              hw.label);
+    std::lock_guard<std::mutex> lock(hw.mutex);
+    if (hw.cancel) return;
+    hw.thread = std::thread([&hw] { runSoftwareFallback(hw); });
+}
+
+// Before the pipeline is torn down: let a running swap finish and forbid new ones.
+void shutdownHwFallback(HwFallback& hw) {
+    hw.started = true;
+    hw.cancel = true;
+    std::lock_guard<std::mutex> lock(hw.mutex);
+    if (hw.thread.joinable()) hw.thread.join();
+}
+
+// Rewind to a fresh session on a new pipeline.
+void resetHwFallback(HwFallback& hw, GstElement* pipeline, bool gpu) {
+    shutdownHwFallback(hw);
+    hw.pipeline = pipeline;
+    hw.frames = 0;
+    hw.inputs = 0;
+    hw.firstInputUs = 0;
+    hw.gpu = gpu;
+    hw.cancel = false;
+    hw.started = false;
+}
+
+// True if a bus ERROR means the hardware decoder failed.
+bool isHardwareDecodeError(HwFallback& hw, GstMessage* msg) {
+    if (!hw.gpu || hw.started || !hw.pipeline) return false;
+    if (hw.frames == 0) return true;
+    GstObject* src = GST_MESSAGE_SRC(msg);
+    for (const char* name : {hw.decoder, hw.parse, hw.tail}) {
+        GstElement* e = gst_bin_get_by_name(GST_BIN(hw.pipeline), name);
+        const bool hit = e && src && (src == GST_OBJECT(e) || gst_object_has_as_ancestor(src, GST_OBJECT(e)));
+        if (e) gst_object_unref(e);
+        if (hit) return true;
+    }
+    return false;
+}
+
+// Probes: count frames reaching the sink, and watch for a decoder that takes data
+// and never gives a frame back.
+void watchHardwareDecode(HwFallback& hw) {
+    GstElement* sink  = gst_bin_get_by_name(GST_BIN(hw.pipeline), hw.sink);
+    GstElement* parse = gst_bin_get_by_name(GST_BIN(hw.pipeline), hw.parse);
+    if (sink) {
+        if (GstPad* pad = gst_element_get_static_pad(sink, "sink")) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+                [](GstPad*, GstPadProbeInfo*, gpointer d) -> GstPadProbeReturn {
+                    ++static_cast<HwFallback*>(d)->frames;
+                    return GST_PAD_PROBE_OK;
+                }, &hw, nullptr);
+            gst_object_unref(pad);
+        }
+        gst_object_unref(sink);
+    }
+    if (parse) {
+        if (GstPad* pad = gst_element_get_static_pad(parse, "src")) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+                [](GstPad*, GstPadProbeInfo*, gpointer d) -> GstPadProbeReturn {
+                    auto* h = static_cast<HwFallback*>(d);
+                    if (!h->gpu || h->started) return GST_PAD_PROBE_OK;
+                    const int64_t now = g_get_monotonic_time();
+                    int64_t zero = 0;
+                    h->firstInputUs.compare_exchange_strong(zero, now);
+                    if (++h->inputs >= 30 && h->frames == 0 &&
+                        now - h->firstInputUs.load() >= 3 * G_USEC_PER_SEC)
+                        triggerSoftwareFallback(*h);
+                    return GST_PAD_PROBE_OK;
+                }, &hw, nullptr);
+            gst_object_unref(pad);
+        }
+        gst_object_unref(parse);
+    }
+}
+
 } // namespace
 
 // ── MediaPipeline ────────────────────────────────────────────────────────────
@@ -488,7 +639,12 @@ void MediaPipeline::setDecoderSelectedCallback(DecoderSelectedCallback cb) {
 
 void MediaPipeline::stop() {
     if (m_pipeline) {
+        shutdownHwFallback(m_appsrcHw);
         gst_element_set_state(m_pipeline, GST_STATE_NULL);
+        if (GstBus* bus = gst_element_get_bus(m_pipeline)) {
+            gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
+            gst_object_unref(bus);
+        }
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
@@ -833,6 +989,40 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     m_videoAppsrc = videoAppsrc;
     m_audioAppsrc = audioAppsrc;
 
+    // A software decoder swapped in after a hardware failure needs the stream's
+    // SPS/PPS, which the sender only sends once: have h264parse repeat them at
+    // every keyframe.
+    g_object_set(h264parse, "config-interval", -1, nullptr);
+    m_appsrcHw.label = "AirPlay/AirShow video";
+    m_appsrcHw.parse = "h264parse";
+    m_appsrcHw.decoder = "videodecode";
+    m_appsrcHw.decodeQueue = "decode_queue";
+    m_appsrcHw.tail = "videotail";
+    m_appsrcHw.sink = "videosink";
+    m_appsrcHw.cycle = {"video_appsrc", "video_queue"};
+    m_appsrcHw.wholePipeline = false;
+    resetHwFallback(m_appsrcHw, m_pipeline, gpuDecode);
+    watchHardwareDecode(m_appsrcHw);
+    // Sync handler (runs on streaming threads; no main loop needed): log errors and
+    // start the software fallback when the hardware decoder fails. Removed in stop().
+    if (GstBus* bus = gst_element_get_bus(m_pipeline)) {
+        gst_bus_set_sync_handler(bus, [](GstBus*, GstMessage* msg, gpointer hw) -> GstBusSyncReply {
+            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+                GError* err = nullptr;
+                gchar*  dbg = nullptr;
+                gst_message_parse_error(msg, &err, &dbg);
+                g_warning("Video pipeline error from %s: %s (%s)", GST_OBJECT_NAME(msg->src),
+                          err->message, dbg ? dbg : "");
+                if (err) g_error_free(err);
+                g_free(dbg);
+                auto* h = static_cast<HwFallback*>(hw);
+                if (isHardwareDecodeError(*h, msg)) triggerSoftwareFallback(*h);
+            }
+            return GST_BUS_DROP;
+        }, &m_appsrcHw, nullptr);
+        gst_object_unref(bus);
+    }
+
     // Start in PLAYING immediately — do-timestamp=TRUE on appsrc means the pipeline
     // clock is the timing source, so we need it running before the first buffer arrives.
     // (Previously held in PAUSED waiting for first frame; that approach broke because
@@ -840,6 +1030,12 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     GstStateChangeReturn ret = gst_element_set_state(m_pipeline, GST_STATE_PLAYING);
     if (ret == GST_STATE_CHANGE_FAILURE) {
         g_warning("MediaPipeline::initAppsrcPipeline — GST_STATE_CHANGE_FAILURE on PLAYING");
+        shutdownHwFallback(m_appsrcHw);
+        gst_element_set_state(m_pipeline, GST_STATE_NULL);
+        if (GstBus* bus = gst_element_get_bus(m_pipeline)) {
+            gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
+            gst_object_unref(bus);
+        }
         gst_object_unref(m_pipeline);
         m_pipeline    = nullptr;
         m_audioSink   = nullptr;
@@ -1679,6 +1875,16 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     m_miracastPipeline = pipeline;
     m_miracastFrames = 0;
     m_miracastErrors = 0;
+    m_miracastHw.label = "Miracast video";
+    m_miracastHw.parse = "mir-h264parse";
+    m_miracastHw.decoder = "mir-videodecode";
+    m_miracastHw.decodeQueue = "mir-decodequeue";
+    m_miracastHw.tail = "mir-videotail";
+    m_miracastHw.sink = "mir-videosink";
+    m_miracastHw.cycle.clear();
+    m_miracastHw.wholePipeline = true;   // tsdemux fails for good on not-negotiated
+    resetHwFallback(m_miracastHw, m_miracastPipeline, gpuDecode);
+    watchHardwareDecode(m_miracastHw);
 
     // Count decoded video frames reaching the sink (drives IDR requests in
     // MiracastHandler and logs the first frame for diagnostics).
@@ -1711,6 +1917,8 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
             gst_message_parse_error(msg, &err, &dbg);
             g_warning("Miracast pipeline error from %s: %s (%s)",
                       GST_OBJECT_NAME(msg->src), err->message, dbg ? dbg : "");
+            if (isHardwareDecodeError(static_cast<MediaPipeline*>(self)->m_miracastHw, msg))
+                triggerSoftwareFallback(static_cast<MediaPipeline*>(self)->m_miracastHw);
             break;
         case GST_MESSAGE_WARNING:
             // tsdemux CONTINUITY / decoder warnings: lost packets, picture corrupt
@@ -1758,6 +1966,7 @@ bool MediaPipeline::playMiracast() {
 
 void MediaPipeline::stopMiracast() {
     if (m_miracastPipeline) {
+        shutdownHwFallback(m_miracastHw);
         // NULL first: streaming threads (which call the sync handler) are stopped
         gst_element_set_state(m_miracastPipeline, GST_STATE_NULL);
         GstBus* bus = gst_element_get_bus(m_miracastPipeline);

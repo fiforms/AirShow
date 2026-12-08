@@ -626,11 +626,16 @@ namespace {
 // Windows) are too slow with software x264 to reliably reach more in time.
 constexpr int kMinFrames = 30;
 
-int decodeFramesFrom(const char* host, int port, bool ipv6Source) {
+// format/profile: the sender's pixel format and H.264 profile (real senders use
+// 4:2:0; "Y444" / "high-4:4:4" is something a VA-API decoder cannot decode).
+int decodeFramesFrom(const char* host, int port, bool ipv6Source,
+                     const char* format = "I420", const char* profile = "high") {
     GError* err = nullptr;
     const std::string launch =
-        "videotestsrc is-live=true pattern=ball ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 "
-        "! x264enc tune=zerolatency key-int-max=15 ! video/x-h264,profile=high ! h264parse ! mux. "
+        "videotestsrc is-live=true pattern=ball ! video/x-raw,format=" + std::string(format) +
+        ",width=320,height=240,framerate=30/1 "
+        "! x264enc tune=zerolatency key-int-max=15 ! video/x-h264,profile=" + std::string(profile) +
+        " ! h264parse ! mux. "
         "audiotestsrc is-live=true wave=sine ! audio/x-raw,rate=48000,channels=2 "
         "! avenc_aac ! aacparse ! mux. "
         "mpegtsmux name=mux ! rtpmp2tpay ! udpsink host=" + std::string(host) +
@@ -669,6 +674,15 @@ TEST(MiracastHandlerTest, MiracastPipelineDecodesRtpMpegTs) {
     const int frames = decodeFramesFrom("127.0.0.1", 15028, /*ipv6Source=*/false);
     if (frames < 0) GTEST_SKIP() << "cannot build test sender (x264enc/avenc_aac missing?)";
     EXPECT_GE(frames, kMinFrames) << "Miracast pipeline decoded " << frames << " frames";
+}
+
+// A stream the hardware decoder cannot handle (4:4:4) must still play: the
+// pipeline falls back to software decoding instead of staying black.
+TEST(MiracastHandlerTest, MiracastPipelineFallsBackToSoftwareDecode) {
+    const int frames = decodeFramesFrom("127.0.0.1", 15034, /*ipv6Source=*/false,
+                                        "Y444", "high-4:4:4");
+    if (frames < 0) GTEST_SKIP() << "cannot build test sender (x264enc/avenc_aac missing?)";
+    EXPECT_GE(frames, kMinFrames) << "Miracast pipeline decoded " << frames << " 4:4:4 frames";
 }
 
 // ── Test 16b: MiracastPipelineDecodesOverIpv6 ─────────────────────────────────

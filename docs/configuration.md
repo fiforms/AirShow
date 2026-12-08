@@ -39,7 +39,7 @@ Applies to every protocol. See *Video size and hardware acceleration* in the [RE
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `maxResolution` | `1080` | Largest video height shown, in pixels: `720`, `1080`, `1440`, `2160` (or `4k`), any number of 120 or more, or `none` for no limit. Larger frames are scaled down to fit `height × 16/9` by `height` (either way up), keeping their shape; smaller video is not enlarged. `--max-resolution` overrides for one run |
-| `hardwareAcceleration` | `true` | Use GPU video decoding and conversion where available. `false` forces software decoding in every protocol. `--no-hw-accel` turns it off for one run |
+| `hardwareAcceleration` | `true` | Use GPU video decoding and conversion where available. `false` forces software decoding in every protocol. `--no-hw-accel` turns it off for one run. If the GPU decoder fails on a stream, AirPlay, AirShow and Miracast fall back to software for that session on their own |
 
 ## `[miracast]`
 
