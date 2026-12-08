@@ -774,7 +774,7 @@ TEST(CastStreaming, MalformedRtpAndRtcpAreIgnored) {
 // handler or from AirPlayHandler::stop() at quit — neither can proceed.
 // This reproduces that shape: the main thread waits on the worker without
 // running its event loop.
-TEST(SessionArbiterThreads, KnownBug_AdmitFromWorkerDeadlocksAgainstJoiningMainThread) {
+TEST(SessionArbiterThreads, AdmitFromWorkerGivesUpWhenMainThreadIsJoiningIt) {
     SessionArbiter arbiter(nullptr);
     arbiter.registerProtocol(QStringLiteral("Cast"), [] {});
     arbiter.started(QStringLiteral("Cast"), QStringLiteral("Chrome"), QStringLiteral("10.0.0.2"));
@@ -791,6 +791,58 @@ TEST(SessionArbiterThreads, KnownBug_AdmitFromWorkerDeadlocksAgainstJoiningMainT
                            "thread from the main thread deadlocks";
     // Unblock so the test can finish either way
     spinUntil([&] { return admitted.load(); }, 2000);
+    worker->wait();
+    delete worker;
+}
+
+// Once shutdown has begun, admit() from a protocol thread refuses at once, even
+// while the main thread is not running its event loop.
+TEST(SessionArbiterThreads, AdmitAfterBeginShutdownReturnsFalseImmediately) {
+    SessionArbiter arbiter(nullptr);
+    arbiter.beginShutdown();
+    std::atomic<int> result{-1};
+    QThread* worker = QThread::create([&] {
+        result = arbiter.admit(QStringLiteral("AirPlay"), QStringLiteral("iPhone")) ? 1 : 0;
+    });
+    worker->start();
+    EXPECT_TRUE(worker->wait(QDeadlineTimer(300)));
+    EXPECT_EQ(result.load(), 0);
+    worker->wait();
+    delete worker;
+}
+
+// A worker whose request is answered normally still gets the real answer.
+TEST(SessionArbiterThreads, AdmitFromWorkerStillWorksWhenMainThreadIsServing) {
+    SessionArbiter arbiter(nullptr);
+    std::atomic<int> result{-1};
+    QThread* worker = QThread::create([&] {
+        result = arbiter.admit(QStringLiteral("AirPlay"), QStringLiteral("iPhone")) ? 1 : 0;
+    });
+    worker->start();
+    spinUntil([&] { return result.load() != -1; }, 2000);
+    EXPECT_EQ(result.load(), 1);
+    worker->wait();
+    delete worker;
+}
+
+// checkConnection() on a protocol thread is released by beginShutdown() instead of
+// waiting out the approval timeout.
+TEST(SecurityShutdown, BlockedApprovalIsReleasedByBeginShutdown) {
+    AppSettings settings;
+    settings.setRequireApproval(true);
+    SecurityManager security(settings);
+    security.setApprovalMode(SecurityManager::ApprovalMode::Prompt);
+    security.setApprovalTimeoutMs(15000);
+    std::atomic<int> result{-1};
+    QThread* worker = QThread::create([&] {
+        result = security.checkConnection(QStringLiteral("x"), QStringLiteral("AirPlay"),
+                                          QStringLiteral("id-shutdown"), false) ? 1 : 0;
+    });
+    worker->start();
+    QThread::msleep(200);
+    security.beginShutdown();
+    EXPECT_TRUE(worker->wait(QDeadlineTimer(1000)));
+    EXPECT_EQ(result.load(), 0);
     worker->wait();
     delete worker;
 }

@@ -738,7 +738,15 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    // From here protocol threads must not block on the main thread or on a prompt:
+    // handler teardown joins them.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
+        sessionArbiter.beginShutdown();
+        securityManager.beginShutdown();
+    });
     int result = app.exec();
+    sessionArbiter.beginShutdown();
+    securityManager.beginShutdown();
     discovery.setWifiDirectSourceHandler(nullptr);  // the handler goes with protocolManager
     webInterface.stop();
     protocolManager.stopAll();
