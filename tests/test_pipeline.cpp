@@ -432,6 +432,21 @@ TEST_F(PipelineTest, appsrc_refs_follow_the_pipeline_lifetime) {
     gst_object_unref(a);
 }
 
+// Finding 11: a second init must keep the running pipeline, not replace (and leak) it.
+TEST_F(PipelineTest, init_appsrc_pipeline_twice_keeps_the_first) {
+    if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
+    airshow::MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* first = pipeline.refVideoAppsrc();
+    ASSERT_NE(first, nullptr);
+    EXPECT_TRUE(pipeline.initAppsrcPipeline(nullptr));
+    GstElement* second = pipeline.refVideoAppsrc();
+    EXPECT_EQ(first, second);
+    gst_object_unref(first);
+    gst_object_unref(second);
+    pipeline.stop();
+}
+
 TEST_F(PipelineTest, pushing_from_another_thread_while_stopping_is_safe) {
     if (!audioOutputAvailable()) GTEST_SKIP() << "no audio output device";
     for (int round = 0; round < 5; ++round) {

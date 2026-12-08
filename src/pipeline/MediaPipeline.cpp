@@ -810,6 +810,14 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     // Qt main thread. This cross-thread wait stalls after the first frame. Queues decouple
     // the producer (RAOP thread) from the consumer (decoder/renderer threads).
 
+    // Already built (the AirShow handshake can run before the window's own call):
+    // keep the running pipeline. Building a second would leak the first and race
+    // its hardware-fallback thread on m_appsrcHw.
+    if (m_pipeline) {
+        std::lock_guard<std::mutex> lock(m_appsrcMutex);
+        if (m_videoAppsrc) return true;
+    }
+
     GstElement* pipeline      = gst_pipeline_new("airshow-pipeline");
     GstElement* videoAppsrc   = gst_element_factory_make("appsrc",        "video_appsrc");
     GstElement* videoQueue    = gst_element_factory_make("queue",          "video_queue");
