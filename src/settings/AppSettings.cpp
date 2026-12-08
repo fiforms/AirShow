@@ -83,6 +83,12 @@ void AppSettings::setDropWifiForWifiDirect(const QString& v) {
     s.setValue(QStringLiteral("miracast/dropWifi"), v);
 }
 
+QString AppSettings::receiverWhenBusy() const {
+    QSettings s;
+    return s.value(QStringLiteral("receiver/whenBusy"), QStringLiteral("replace"))
+        .toString().trimmed().toLower();
+}
+
 int AppSettings::videoMaxHeight() const {
     QSettings s;
     const QString v = s.value(QStringLiteral("video/maxResolution"), QStringLiteral("1080"))

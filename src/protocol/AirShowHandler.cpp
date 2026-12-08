@@ -1,5 +1,6 @@
 #include "protocol/AirShowHandler.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 #include "security/SecurityManager.h"
 #include "pipeline/MediaPipeline.h"
 
@@ -78,6 +79,12 @@ void AirShowHandler::setSecurityManager(SecurityManager* sm) {
     m_security = sm;
 }
 
+void AirShowHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (arbiter)
+        arbiter->registerProtocol(QStringLiteral("AirShow"), [this] { disconnectClient(); });
+}
+
 // ── Static frame header parser ────────────────────────────────────────────────
 
 bool AirShowHandler::parseFrameHeader(const QByteArray& data, FrameHeader& out) {
@@ -101,8 +108,16 @@ void AirShowHandler::onNewConnection() {
     if (!incoming)
         return;
 
-    // Single-session model: disconnect any existing client before accepting new one
+    // Single-session model. A client that is already streaming is replaced by the
+    // new one, unless the arbiter's policy is "reject" (then the newcomer is turned
+    // away). One that has not finished its handshake is always replaced.
     if (m_client) {
+        if (m_hasScreen && m_arbiter && m_arbiter->policy() == SessionArbiter::WhenBusy::Reject) {
+            qInfo("AirShowHandler: busy — refusing the new connection");
+            incoming->disconnectFromHost();
+            incoming->deleteLater();
+            return;
+        }
         qInfo("AirShowHandler: dropping existing connection to accept new one");
         disconnectClient();
     }
@@ -176,6 +191,14 @@ void AirShowHandler::handleHandshake() {
     // Extract client metadata
     m_clientDeviceName = obj[QStringLiteral("deviceName")].toString();
 
+    // One screen: another protocol's session is replaced, or this sender refused
+    if (m_arbiter &&
+        !m_arbiter->admit(QStringLiteral("AirShow"), m_client->peerAddress().toString())) {
+        qInfo("AirShowHandler: busy — refusing '%s'", qPrintable(m_clientDeviceName));
+        disconnectClient();
+        return;
+    }
+
     // Build HELLO_ACK — echo back the negotiated quality parameters
     // (for now we accept what the sender requests unchanged)
     QJsonObject ack;
@@ -200,7 +223,11 @@ void AirShowHandler::handleHandshake() {
     }
 
     // Update the connection HUD
-    if (m_connectionBridge) {
+    m_hasScreen = true;
+    if (m_arbiter) {
+        m_arbiter->started(QStringLiteral("AirShow"), m_clientDeviceName,
+                           m_client->peerAddress().toString());
+    } else if (m_connectionBridge) {
         m_connectionBridge->setConnected(true, m_clientDeviceName,
                                          QStringLiteral("AirShow"));
     }
@@ -297,9 +324,13 @@ void AirShowHandler::disconnectClient() {
     m_audioCapSet = false;
     m_state = State::Idle;
 
-    if (m_connectionBridge) {
+    if (m_arbiter) {
+        // Only a session that reached the screen may release it
+        if (m_hasScreen) m_arbiter->ended(QStringLiteral("AirShow"));
+    } else if (m_connectionBridge) {
         m_connectionBridge->setConnected(false);
     }
+    m_hasScreen = false;
 }
 
 } // namespace airshow

@@ -79,6 +79,7 @@ gtest_discover_tests(test_mdns
 add_executable(test_display
   test_display.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/SettingsBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
 )
@@ -102,6 +103,7 @@ add_executable(test_airplay
   test_airplay.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/AirPlayHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/DiscoveryManager.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/ProtocolPolicy.cpp
@@ -164,6 +166,7 @@ add_executable(test_dlna
   ${CMAKE_SOURCE_DIR}/src/protocol/DlnaHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/UpnpAdvertiser.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
@@ -191,6 +194,7 @@ add_executable(test_cast
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingOffer.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingReceiver.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
@@ -229,6 +233,7 @@ add_executable(test_miracast
   test_miracast.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/MiracastHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
@@ -278,6 +283,7 @@ add_executable(test_stream_handler
   test_stream_handler.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/StreamHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
@@ -300,6 +306,7 @@ add_executable(test_airshow
   test_airshow.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
@@ -337,12 +344,23 @@ gtest_discover_tests(test_security TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
 add_executable(test_session_hooks
   test_session_hooks.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/SessionHooks.cpp
 )
 target_include_directories(test_session_hooks PRIVATE ${CMAKE_SOURCE_DIR}/src)
 find_package(Qt6 REQUIRED COMPONENTS Test)
 target_link_libraries(test_session_hooks PRIVATE GTest::gtest GTest::gmock Qt6::Core Qt6::Test)
 gtest_discover_tests(test_session_hooks TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
+
+# SessionArbiter — what a new stream does while another is showing
+add_executable(test_session_arbiter
+  test_session_arbiter.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
+)
+target_include_directories(test_session_arbiter PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_session_arbiter PRIVATE GTest::gtest GTest::gmock Qt6::Core)
+gtest_discover_tests(test_session_arbiter TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
 
 # QuitKeys — --quit-keys parsing and matching
 add_executable(test_quit_keys

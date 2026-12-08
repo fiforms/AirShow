@@ -32,6 +32,7 @@
 #include "protocol/AirShowHandler.h"
 #include "protocol/StreamHandler.h"
 #include "protocol/ProtocolManager.h"
+#include "protocol/SessionArbiter.h"
 #include "web/WebInterface.h"
 
 #include <cstddef>
@@ -347,6 +348,16 @@ int main(int argc, char* argv[]) {
                        "for this run (the video/hardwareAcceleration setting turns it off "
                        "permanently)."));
     parser.addOption(noHwAccelOption);
+    const QCommandLineOption whenBusyOption(
+        QStringList{QStringLiteral("when-busy")},
+        QStringLiteral("What happens when a new stream starts while another is showing, "
+                       "whatever the protocols: 'replace' ends the current one and shows "
+                       "the new one (default), 'reject' refuses the new one. The "
+                       "receiver/whenBusy setting is used when this is not given. A "
+                       "device that is already showing may always continue (next video, "
+                       "reconnect)."),
+        QStringLiteral("replace|reject"));
+    parser.addOption(whenBusyOption);
     // Read by qml/main.qml; declared here so the parser accepts it
     parser.addOption({QStringLiteral("windowed"),
                       QStringLiteral("Run in a normal window instead of full screen.")});
@@ -402,6 +413,23 @@ int main(int argc, char* argv[]) {
         qInfo("Video: max height %s, hardware acceleration %s",
               maxHeight > 0 ? qPrintable(QString::number(maxHeight)) : "unlimited",
               hw ? "on" : "off");
+    }
+
+    // One screen: what a new stream does while another is showing
+    airshow::SessionArbiter::WhenBusy whenBusy = airshow::SessionArbiter::WhenBusy::Replace;
+    {
+        const QString text = parser.isSet(whenBusyOption) ? parser.value(whenBusyOption)
+                                                          : settings.receiverWhenBusy();
+        if (!airshow::SessionArbiter::parseWhenBusy(text, &whenBusy)) {
+            if (parser.isSet(whenBusyOption)) {
+                qCritical("--when-busy: '%s' is not 'replace' or 'reject'", qPrintable(text));
+                return 2;
+            }
+            qWarning("Unknown receiver/whenBusy '%s' — using replace", qPrintable(text));
+            whenBusy = airshow::SessionArbiter::WhenBusy::Replace;
+        }
+        qInfo("When a stream starts while another is showing: %s",
+              qPrintable(airshow::SessionArbiter::toString(whenBusy)));
     }
 
     // Phase 7: SecurityManager — must outlive all protocol handlers.
@@ -547,6 +575,9 @@ int main(int argc, char* argv[]) {
 
     // Protocol manager owns all protocol handlers
     airshow::ProtocolManager protocolManager(&pipeline);
+    // Every handler asks it before taking the screen (declared after the window,
+    // so it is destroyed before it)
+    airshow::SessionArbiter sessionArbiter(window.connectionBridge(), whenBusy);
 
     // DLNA handler (Phase 5) — must be created before upnpAdvertiser.start()
     // so the SOAP callback cookie points to a live handler.
@@ -556,6 +587,7 @@ int main(int argc, char* argv[]) {
 
         // Phase 7: Wire SecurityManager for SOAP action approval + RFC1918 filter
         dlnaRawPtr->setSecurityManager(&securityManager);
+        dlnaRawPtr->setArbiter(&sessionArbiter);
 
         // Route SOAP actions from UpnpAdvertiser to DlnaHandler (D-02)
         upnpAdvertiser.setDlnaHandler(dlnaRawPtr);
@@ -578,6 +610,7 @@ int main(int argc, char* argv[]) {
             keyfilePath);
         // Phase 7: Wire SecurityManager for connection approval + PIN pairing
         airplay->setSecurityManager(&securityManager);
+        airplay->setArbiter(&sessionArbiter);
         protocolManager.addHandler(std::move(airplay));
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
         // This ensures AirPlayHandler::m_pipeline is non-null before start() is called.
@@ -591,6 +624,7 @@ int main(int argc, char* argv[]) {
             window.connectionBridge());
         // Phase 7: Wire SecurityManager for async approval + RFC1918 filter
         castHandler->setSecurityManager(&securityManager);
+        castHandler->setArbiter(&sessionArbiter);
         protocolManager.addHandler(std::move(castHandler));
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
     }
@@ -601,6 +635,7 @@ int main(int argc, char* argv[]) {
             window.connectionBridge());
         // Phase 7: Wire SecurityManager for connection approval + RFC1918 filter
         miracastHandler->setSecurityManager(&securityManager);
+        miracastHandler->setArbiter(&sessionArbiter);
         // Offered video resolution: software H.264 decode on a small ARM CPU
         // (Raspberry Pi) falls behind at 1080p, so "auto" offers 720p there
         {
@@ -642,6 +677,7 @@ int main(int argc, char* argv[]) {
         auto airshowHandler = std::make_unique<airshow::AirShowHandler>(
             window.connectionBridge());
         airshowHandler->setSecurityManager(&securityManager);
+        airshowHandler->setArbiter(&sessionArbiter);
         protocolManager.addHandler(std::move(airshowHandler));
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
     }
@@ -650,6 +686,7 @@ int main(int argc, char* argv[]) {
     {
         auto streamHandler = std::make_unique<airshow::StreamHandler>(window.connectionBridge());
         streamHandler->setConfig(airshow::StreamHandler::configFrom(settings));
+        streamHandler->setArbiter(&sessionArbiter);
         protocolManager.addHandler(std::move(streamHandler));
     }
 

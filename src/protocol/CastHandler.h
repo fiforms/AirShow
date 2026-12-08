@@ -11,6 +11,7 @@ namespace airshow {
 namespace cast { class CastReceiver; }
 class ConnectionBridge;
 class SecurityManager;
+class SessionArbiter;
 
 // AirShow's Google Cast protocol handler: runs a cast::CastReceiver on port 8009
 // and connects it to the rest of AirShow — connection approval and the
@@ -31,9 +32,12 @@ public:
 
     // Optional — without it every connection is admitted. Call before start().
     void        setSecurityManager(SecurityManager* sm);
+    // Session arbitration (one screen). Optional; call before start().
+    void        setArbiter(SessionArbiter* arbiter);
 
     // cast::CastReceiverHost
     bool acceptPeer(const QHostAddress& peer) override;
+    bool allowConnectionWhileActive() override;
     void requestApproval(const QString& senderName, const QHostAddress& peer,
                          std::function<void(bool)> done) override;
     void senderConnected(const QString& senderName) override;
@@ -59,6 +63,8 @@ private:
     ConnectionBridge*                   m_connectionBridge = nullptr;
     MediaPipeline*                      m_pipeline         = nullptr;
     SecurityManager*                    m_securityManager  = nullptr;
+    SessionArbiter*                     m_arbiter          = nullptr;
+    QString                             m_admittedPeer;   // the sender that was admitted last
     uint64_t                            m_uriGeneration    = 0;   // 0: no URL playing
     double                              m_startSeconds     = 0.0;
 };

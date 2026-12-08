@@ -19,6 +19,7 @@ namespace airshow {
 class MediaPipeline;
 class ConnectionBridge;
 class SecurityManager;
+class SessionArbiter;
 
 // DLNA Digital Media Renderer handler (D-01).
 // Implements ProtocolHandler and handles SOAP action dispatch for:
@@ -46,6 +47,8 @@ public:
     // Security integration (Phase 7 Plan 02). Call before start().
     // SecurityManager is optional — if null, all SOAP actions are passed through (backward compatible).
     void setSecurityManager(SecurityManager* sm);
+    // Session arbitration (one screen). Optional; call before start().
+    void setArbiter(SessionArbiter* arbiter);
 
     // Called by UpnpAdvertiser::upnpCallback trampoline (D-02).
     // event is cast to const UpnpActionRequest* internally.
@@ -94,6 +97,10 @@ private:
     MediaPipeline*    m_pipeline         = nullptr;
     ConnectionBridge* m_connectionBridge = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
+    SessionArbiter*   m_arbiter          = nullptr;
+    QString           m_controllerIp;       // of the last SetAVTransportURI (m_sessionMutex)
+    void endForReplacement();               // main thread: another session took the screen
+    void screenReleased();                  // main thread: our playback is over
     bool              m_running          = false;
     TransportState    m_transportState   = TransportState::STOPPED;
     std::string       m_currentUri;

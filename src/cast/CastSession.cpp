@@ -633,6 +633,17 @@ void CastSession::stopStreaming() {
 
 // ── Session teardown ──────────────────────────────────────────────────────────
 
+void CastSession::end() {
+    qDebug("CastSession: ended by the host (replaced)");
+    stopStreaming();
+    if (m_didConnect && m_host) {
+        m_didConnect = false;
+        m_host->senderDisconnected();
+    }
+    if (m_socket && m_socket->isOpen()) m_socket->disconnectFromHost();
+    emit finished();
+}
+
 void CastSession::onDisconnected() {
     qDebug("CastSession: socket disconnected");
     stopStreaming();

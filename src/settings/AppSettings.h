@@ -59,6 +59,12 @@ public:
     QString dropWifiForWifiDirect() const;
     void setDropWifiForWifiDirect(const QString& v);
 
+    // What happens when a new stream starts while another is showing, whatever the
+    // protocols: "replace" (default; the new one takes over) or "reject" (the new
+    // one is refused). Lower case; anything else is returned as written.
+    // Key: "receiver/whenBusy"
+    QString receiverWhenBusy() const;
+
     // --- Video (all protocols) ------------------------------------------------
     // Largest video height shown, in pixels: frames are scaled down to fit
     // height*16/9 x height (either way up), aspect ratio kept. Accepts 720, 1080

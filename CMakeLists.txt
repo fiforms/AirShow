@@ -169,6 +169,7 @@ qt_add_executable(airshow
   src/ui/ReceiverWindow.cpp
   src/ui/AudioBridge.cpp
   src/ui/ConnectionBridge.cpp
+  src/protocol/SessionArbiter.cpp
   src/ui/SessionHooks.cpp
   src/ui/QuitKeys.cpp
   src/ui/SettingsBridge.cpp

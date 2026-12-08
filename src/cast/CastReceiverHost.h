@@ -32,6 +32,10 @@ public:
         done(true);
     }
 
+    // A cast is in progress and another sender connected. True: let it through (its
+    // own approval and admission decide whether it takes over); false: drop it.
+    virtual bool allowConnectionWhileActive() { return false; }
+
     // ── Session state ────────────────────────────────────────────────────────
     // A sender connected to a launched app (a cast is starting) / that cast ended.
     virtual void senderConnected(const QString& /*senderName*/) {}

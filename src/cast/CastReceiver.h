@@ -45,6 +45,9 @@ public:
     void stop();
     bool isRunning() const { return m_running; }
 
+    // End the cast in progress (the host is giving the screen to something else).
+    void endActiveSession();
+
     const CastAuthCredentials& credentials() const { return m_credentials; }
 
     // Build the TLS peer certificate for one signature window: credentials'

@@ -130,6 +130,28 @@ For one run: `airshow --no-hw-accel`. AirShow logs the choices at startup (`Vide
 
 If the GPU decoder fails on a stream (an unsupported format such as 4:4:4 H.264, or a faulty driver), AirPlay, AirShow and Miracast print `hardware decoding failed, falling back to software decoding` and carry on in software for that session. The next session tries the GPU again.
 
+### When a second stream starts
+
+AirShow shows one stream at a time. What happens when another sender starts while one is showing is the same for every protocol (AirPlay, Cast, DLNA, Miracast, AirShow, SRT/RIST):
+
+| `whenBusy` | A new stream from another device, or on another protocol… |
+|---|---|
+| `replace` (default) | …ends the one on screen and takes over, once it has been approved. |
+| `reject` | …is refused; the one on screen carries on. |
+
+The device that is already showing is never "another": a DLNA controller sending its next video, a Cast sender loading another, a Miracast source reconnecting all just continue. A refused sender sees what its protocol says for "busy": AirPlay `409 Conflict`, DLNA error 715, Miracast and Cast a closed connection.
+
+Set it in the config file (`[receiver]`, see [docs/configuration.md](docs/configuration.md)):
+
+```ini
+[receiver]
+whenBusy=reject
+```
+
+or for one run: `airshow --when-busy reject`. The new device still goes through the approval prompt first, so a device you haven't approved can't interrupt a stream either way.
+
+SRT and RIST listeners take one sender at a time, so a second SRT or RIST sender is refused while one is connected, whatever the setting; they do replace (or are replaced by) streams of other protocols.
+
 ### Android (Wi-Fi Direct)
 
 Android phones that still offer Miracast (Samsung Smart View and DeX, and "Screen mirroring" on several other brands; not Pixels, which only offer Google Cast) don't use the network you're on. They form a Wi-Fi Direct link with the receiver and stream over it. On Linux, with the beacon on (above), AirShow shows up in the phone's list under its receiver name and accepts these connections:

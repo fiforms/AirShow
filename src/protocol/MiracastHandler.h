@@ -15,6 +15,7 @@ namespace airshow {
 class ConnectionBridge;
 class MediaPipeline;
 class SecurityManager;
+class SessionArbiter;
 
 // Miracast over Infrastructure (MS-MICE) protocol handler.
 //
@@ -73,6 +74,9 @@ public:
     // Security integration (Phase 7 Plan 02 pattern). Call before start().
     // If null, all local connections are admitted (backward compatible).
     void        setSecurityManager(SecurityManager* sm);
+
+    // Session arbitration (one screen). Optional; call before start().
+    void        setArbiter(SessionArbiter* arbiter);
 
     // Store QML video output item for initMiracastPipeline().
     // Called from main.cpp before any Miracast connection arrives.
@@ -226,6 +230,8 @@ private:
     MediaPipeline*    m_pipeline       = nullptr;
     ConnectionBridge* m_connectionBridge = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
+    SessionArbiter*   m_arbiter          = nullptr;
+    bool replaceBusySource() const;   // whenBusy=replace: a new source takes over
 
     int               m_cseq           = 1;        // RTSP CSeq counter
     uint16_t          m_rtspPort       = kRtspPort; // RTSP port from SOURCE_READY

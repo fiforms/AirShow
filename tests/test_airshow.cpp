@@ -15,6 +15,7 @@
 #include "protocol/AirShowHandler.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 
 using namespace airshow;
 
@@ -219,4 +220,100 @@ TEST(AirShowHandlerTest, HandshakeJsonRoundTrip) {
 
     client.disconnectFromHost();
     handler.stop();
+}
+
+// ── Session arbitration ──────────────────────────────────────────────────────
+// A second sender, or a session of another protocol, while one is showing.
+
+namespace {
+
+// Connect and send HELLO; returns true once HELLO_ACK came back (admitted).
+bool helloAdmitted(QTcpSocket& client, const QString& name) {
+    client.connectToHost(QStringLiteral("127.0.0.1"), AirShowHandler::kAirShowPort);
+    if (!client.waitForConnected(2000)) return false;
+    QJsonObject hello{{QStringLiteral("type"), QStringLiteral("HELLO")},
+                      {QStringLiteral("version"), 1},
+                      {QStringLiteral("deviceName"), name}};
+    client.write(QJsonDocument(hello).toJson(QJsonDocument::Compact) + '\n');
+    client.flush();
+    QByteArray buf;
+    for (int i = 0; i < 300 && !buf.contains('\n') &&
+                    client.state() == QAbstractSocket::ConnectedState; ++i) {
+        QCoreApplication::processEvents();
+        if (client.waitForReadyRead(10)) buf += client.readAll();
+    }
+    return buf.contains("HELLO_ACK");
+}
+
+bool closedByHandler(QTcpSocket& client) {
+    for (int i = 0; i < 300 && client.state() == QAbstractSocket::ConnectedState; ++i) {
+        QCoreApplication::processEvents();
+        client.waitForReadyRead(10);
+    }
+    return client.state() != QAbstractSocket::ConnectedState;
+}
+
+} // namespace
+
+TEST(AirShowHandlerTest, WhenBusyReplaceTheNewSenderTakesOver) {
+    ConnectionBridge bridge;
+    SessionArbiter arbiter(&bridge, SessionArbiter::WhenBusy::Replace);
+    AirShowHandler handler(&bridge);
+    handler.setArbiter(&arbiter);
+    ASSERT_TRUE(handler.start());
+
+    QTcpSocket first, second;
+    ASSERT_TRUE(helloAdmitted(first, QStringLiteral("Phone A")));
+    EXPECT_EQ(bridge.deviceName(), QStringLiteral("Phone A"));
+
+    EXPECT_TRUE(helloAdmitted(second, QStringLiteral("Phone B")));
+    EXPECT_TRUE(closedByHandler(first));
+    // The first sender's disconnect must not clear the second one's indicator
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(bridge.isConnected());
+    EXPECT_EQ(bridge.deviceName(), QStringLiteral("Phone B"));
+    EXPECT_EQ(bridge.protocol(), QStringLiteral("AirShow"));
+    handler.stop();
+}
+
+TEST(AirShowHandlerTest, WhenBusyRejectTheNewSenderIsRefused) {
+    ConnectionBridge bridge;
+    SessionArbiter arbiter(&bridge, SessionArbiter::WhenBusy::Reject);
+    AirShowHandler handler(&bridge);
+    handler.setArbiter(&arbiter);
+    ASSERT_TRUE(handler.start());
+
+    QTcpSocket first, second;
+    ASSERT_TRUE(helloAdmitted(first, QStringLiteral("Phone A")));
+    EXPECT_FALSE(helloAdmitted(second, QStringLiteral("Phone B")));
+    EXPECT_TRUE(closedByHandler(second));
+    EXPECT_EQ(first.state(), QAbstractSocket::ConnectedState);
+    EXPECT_EQ(bridge.deviceName(), QStringLiteral("Phone A"));
+    handler.stop();
+}
+
+TEST(AirShowHandlerTest, AnotherProtocolIsReplacedOrRefusedByPolicy) {
+    for (auto policy : {SessionArbiter::WhenBusy::Replace, SessionArbiter::WhenBusy::Reject}) {
+        ConnectionBridge bridge;
+        SessionArbiter arbiter(&bridge, policy);
+        int dlnaEnded = 0;
+        arbiter.registerProtocol(QStringLiteral("DLNA"), [&] { ++dlnaEnded; });
+        AirShowHandler handler(&bridge);
+        handler.setArbiter(&arbiter);
+        ASSERT_TRUE(handler.start());
+        arbiter.started(QStringLiteral("DLNA"), QStringLiteral("TV app"), QStringLiteral("10.0.0.2"));
+
+        QTcpSocket sender;
+        const bool admitted = helloAdmitted(sender, QStringLiteral("Phone"));
+        if (policy == SessionArbiter::WhenBusy::Replace) {
+            EXPECT_TRUE(admitted);
+            EXPECT_EQ(dlnaEnded, 1);
+            EXPECT_EQ(bridge.protocol(), QStringLiteral("AirShow"));
+        } else {
+            EXPECT_FALSE(admitted);
+            EXPECT_EQ(dlnaEnded, 0);
+            EXPECT_EQ(bridge.protocol(), QStringLiteral("DLNA"));
+        }
+        handler.stop();
+    }
 }

@@ -13,6 +13,7 @@
 namespace airshow {
 
 class ConnectionBridge;
+class SessionArbiter;
 class AppSettings;
 class RistReceiver;
 
@@ -94,6 +95,8 @@ public:
     std::string name() const override { return "stream"; }
     bool        isRunning() const override { return m_running; }
     void        setMediaPipeline(MediaPipeline* pipeline) override { m_pipeline = pipeline; }
+    // Session arbitration (one screen). Optional; call before start().
+    void        setArbiter(SessionArbiter* arbiter);
 
 private:
     void beginSession();
@@ -104,6 +107,8 @@ private:
     void stopSources();
 
     ConnectionBridge* m_bridge   = nullptr;
+    SessionArbiter*   m_arbiter  = nullptr;
+    void releaseScreen();
     MediaPipeline*    m_pipeline = nullptr;
     Config            m_config;
     bool              m_running  = false;

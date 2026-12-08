@@ -13,6 +13,7 @@
 // Project headers
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 #include "discovery/DiscoveryManager.h"
 #include "security/SecurityManager.h"
 
@@ -151,6 +152,24 @@ void AirPlayHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
 }
 
+void AirPlayHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (!arbiter) return;
+    // Another protocol replaced us: UxPlay has no call to drop one connection, so
+    // restart its HTTP server (closes every connection, keeps listening on 7000).
+    // Queued, so the replacing session's admission is not held up by the teardown.
+    arbiter->registerProtocol(QStringLiteral("AirPlay"), [this, arbiter] {
+        QMetaObject::invokeMethod(arbiter, [this] {
+            if (!m_raop || !m_running) return;
+            g_message("AirPlayHandler: session replaced — restarting the AirPlay server");
+            raop_stop_httpd(m_raop);
+            unsigned short port = 7000;
+            if (raop_start_httpd(m_raop, &port) < 0)
+                g_warning("AirPlayHandler: could not restart the AirPlay server");
+        }, Qt::QueuedConnection);
+    }, /*replacesItself=*/true);
+}
+
 // ── start() ──────────────────────────────────────────────────────────────────
 
 bool AirPlayHandler::start() {
@@ -237,10 +256,12 @@ bool AirPlayHandler::start() {
     raop_set_plist(m_raop, "hls", 1);
 
     // 3. Generate/load Ed25519 keypair and write PEM keyfile.
-    //    nohold=0 → normal (non-hold) mode.
     //    We do NOT call raop_set_dnssd() — AirShow's DiscoveryManager already advertises
     //    _airplay._tcp and _raop._tcp (Pitfall 7: prevent duplicate mDNS entries).
-    int keyfileResult = raop_init2(m_raop, 0, m_deviceId.c_str(), m_keyfilePath.c_str());
+    // nohold=1 (whenBusy=replace): UxPlay drops the current device when a new one
+    //    connects; 0 (reject) answers the new one 409 Conflict.
+    const int nohold = (m_arbiter && m_arbiter->policy() == SessionArbiter::WhenBusy::Replace) ? 1 : 0;
+    int keyfileResult = raop_init2(m_raop, nohold, m_deviceId.c_str(), m_keyfilePath.c_str());
     if (keyfileResult < 0) {
         g_warning("AirPlayHandler::start — raop_init2() failed (result=%d)", keyfileResult);
         raop_destroy(m_raop);
@@ -413,6 +434,11 @@ void AirPlayHandler::onReportClientRequest(char* deviceid, char* /*model*/,
             // Backward compatible: no SecurityManager → admit all (D-08)
             *admit = true;
         }
+        m_currentDeviceId = (deviceid && *deviceid) ? deviceid : m_currentDeviceName;
+        // One screen: another protocol's session is replaced or this device refused
+        if (*admit && m_arbiter)
+            *admit = m_arbiter->admit(QStringLiteral("AirPlay"),
+                                      QString::fromStdString(m_currentDeviceId));
     }
 }
 
@@ -423,9 +449,11 @@ void AirPlayHandler::onConnectionInit() {
     // Update HUD thread-safely via Qt queued connection (D-10)
     if (m_connectionBridge) {
         QString deviceName = QString::fromStdString(m_currentDeviceName);
-        QMetaObject::invokeMethod(m_connectionBridge, [this, deviceName]() {
+        QString deviceId   = QString::fromStdString(m_currentDeviceId);
+        QMetaObject::invokeMethod(m_connectionBridge, [this, deviceName, deviceId]() {
             g_message("AirPlayHandler::onConnectionInit — setConnected(true) firing on main thread");
-            m_connectionBridge->setConnected(true, deviceName, QStringLiteral("AirPlay"));
+            if (m_arbiter) m_arbiter->started(QStringLiteral("AirPlay"), deviceName, deviceId);
+            else m_connectionBridge->setConnected(true, deviceName, QStringLiteral("AirPlay"));
         }, Qt::QueuedConnection);
     }
 }
@@ -446,7 +474,8 @@ void AirPlayHandler::onConnectionDestroy() {
     if (m_connectionBridge) {
         QMetaObject::invokeMethod(m_connectionBridge, [this]() {
             g_message("AirPlayHandler::onConnectionDestroy — setConnected(false) firing on main thread");
-            m_connectionBridge->setConnected(false);
+            if (m_arbiter) m_arbiter->ended(QStringLiteral("AirPlay"));
+            else m_connectionBridge->setConnected(false);
         }, Qt::QueuedConnection);
     }
     // Reset per-session state so next connection starts clean

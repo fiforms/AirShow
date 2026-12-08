@@ -1,5 +1,6 @@
 #include "protocol/MiracastHandler.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 #include "security/SecurityManager.h"
 #include "pipeline/MediaPipeline.h"
 
@@ -143,6 +144,16 @@ void MiracastHandler::setMediaPipeline(MediaPipeline* pipeline) {
     m_pipeline = pipeline;
 }
 
+void MiracastHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (arbiter)
+        arbiter->registerProtocol(QStringLiteral("Miracast"), [this] { teardown(); });
+}
+
+bool MiracastHandler::replaceBusySource() const {
+    return m_arbiter && m_arbiter->policy() == SessionArbiter::WhenBusy::Replace;
+}
+
 void MiracastHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
 }
@@ -165,15 +176,21 @@ void MiracastHandler::onMiceConnection() {
     // source may start over (e.g. Windows reconnecting after a network blip).
     // Anyone else is turned away: otherwise any host on the network could break
     // the session, or have an approval meant for another host apply to itself.
+    // (whenBusy=replace lets a different source take over instead.)
     const bool sessionActive = m_state != State::Idle && m_state != State::WaitingSourceReady;
     if (sessionActive) {
         if (!peer.isEqual(m_sourceAddr, QHostAddress::ConvertV4MappedToIPv4)) {
-            qWarning("MiracastHandler: busy with %s — rejecting MS-MICE connection from %s",
-                     qPrintable(m_sourceAddr.toString()), qPrintable(peer.toString()));
-            closeGracefully(socket, this);
-            return;
+            if (!replaceBusySource()) {
+                qWarning("MiracastHandler: busy with %s — rejecting MS-MICE connection from %s",
+                         qPrintable(m_sourceAddr.toString()), qPrintable(peer.toString()));
+                closeGracefully(socket, this);
+                return;
+            }
+            qInfo("MiracastHandler: %s replaces the session with %s",
+                  qPrintable(peer.toString()), qPrintable(m_sourceAddr.toString()));
+        } else {
+            qDebug("MiracastHandler: source reconnected — restarting the session");
         }
-        qDebug("MiracastHandler: source reconnected — restarting the session");
         teardown();
     }
 
@@ -326,11 +343,16 @@ void MiracastHandler::connectWifiDirectSource(const QString& name, const QHostAd
     const bool sessionActive = m_state != State::Idle && m_state != State::WaitingSourceReady;
     if (sessionActive) {
         if (!address.isEqual(m_sourceAddr, QHostAddress::ConvertV4MappedToIPv4)) {
-            qWarning("MiracastHandler: busy with %s — ignoring Wi-Fi Direct source %s",
-                     qPrintable(m_sourceAddr.toString()), qPrintable(address.toString()));
-            return;
+            if (!replaceBusySource()) {
+                qWarning("MiracastHandler: busy with %s — ignoring Wi-Fi Direct source %s",
+                         qPrintable(m_sourceAddr.toString()), qPrintable(address.toString()));
+                return;
+            }
+            qInfo("MiracastHandler: Wi-Fi Direct source %s replaces the session with %s",
+                  qPrintable(address.toString()), qPrintable(m_sourceAddr.toString()));
+        } else {
+            qDebug("MiracastHandler: source reconnected over Wi-Fi Direct — restarting the session");
         }
-        qDebug("MiracastHandler: source reconnected over Wi-Fi Direct — restarting the session");
         teardown();
     }
     if (m_miceClient) {
@@ -464,6 +486,16 @@ bool MiracastHandler::parseSourceReady(const QByteArray& data, SourceReadyInfo& 
 // ── RTSP connection ───────────────────────────────────────────────────────────
 
 void MiracastHandler::connectToSource() {
+    // One screen: another protocol's session is replaced, or this source refused
+    if (m_arbiter &&
+        !m_arbiter->admit(QStringLiteral("Miracast"),
+                          approvalIdentifier(m_sourceId, m_sourceDeviceAddress, m_sourceAddr))) {
+        qInfo("MiracastHandler: busy — refusing '%s'", qPrintable(m_sourceName));
+        if (m_miceClient) closeGracefully(m_miceClient, this);
+        m_sourceName.clear();
+        m_state = State::WaitingSourceReady;
+        return;
+    }
     // Create RTSP client socket and connect to source:7236
     if (m_rtspSocket) {
         closeGracefully(m_rtspSocket, this);
@@ -682,7 +714,10 @@ void MiracastHandler::handleRtspResponse(const RtspMessage& msg) {
         }
 
         // Update HUD (D-16)
-        if (m_connectionBridge) {
+        if (m_arbiter) {
+            m_arbiter->started(QStringLiteral("Miracast"), m_sourceName,
+                               approvalIdentifier(m_sourceId, m_sourceDeviceAddress, m_sourceAddr));
+        } else if (m_connectionBridge) {
             m_connectionBridge->setConnected(true, m_sourceName,
                                              QStringLiteral("Miracast"));
         }
@@ -862,8 +897,12 @@ void MiracastHandler::stopMedia(bool clearHud) {
         m_pipeline->stopMiracast();
     }
     // Only a session that reached the HUD may clear it: another protocol may own it
-    if (m_connectionBridge && clearHud) {
-        m_connectionBridge->setConnected(false);
+    if (clearHud) {
+        if (m_arbiter) {
+            m_arbiter->ended(QStringLiteral("Miracast"));
+        } else if (m_connectionBridge) {
+            m_connectionBridge->setConnected(false);
+        }
     }
 }
 

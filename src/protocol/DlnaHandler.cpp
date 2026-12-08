@@ -1,5 +1,6 @@
 #include "protocol/DlnaHandler.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 #include "pipeline/MediaPipeline.h"
 #include "security/SecurityManager.h"
 
@@ -110,9 +111,7 @@ void DlnaHandler::stop() {
             }
         }
         // Clear connection bridge state
-        if (m_connectionBridge) {
-            m_connectionBridge->setConnected(false);
-        }
+        screenReleased();
     }, Qt::QueuedConnection);
 
     {
@@ -128,6 +127,29 @@ void DlnaHandler::setMediaPipeline(MediaPipeline* pipeline) {
 
 void DlnaHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
+}
+
+void DlnaHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (arbiter)
+        arbiter->registerProtocol(QStringLiteral("DLNA"), [this] { endForReplacement(); });
+}
+
+// Another session took the screen (the arbiter has already cleared the indicator).
+void DlnaHandler::endForReplacement() {
+    m_progressTimer->stop();
+    m_positionNs = -1;
+    m_durationNs = -1;
+    if (m_pipeline) m_pipeline->stopUri();
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    m_transportState = TransportState::STOPPED;
+    m_currentUri.clear();
+    m_currentMetadata.clear();
+}
+
+void DlnaHandler::screenReleased() {
+    if (m_arbiter) m_arbiter->ended(QStringLiteral("DLNA"));
+    else if (m_connectionBridge) m_connectionBridge->setConnected(false);
 }
 
 // ── Approval policy ───────────────────────────────────────────────────────────
@@ -170,6 +192,7 @@ int DlnaHandler::handleSoapAction(const void* event) {
     // Phase 7 (SEC-03): Reject SOAP actions from non-RFC1918 source IPs (D-08).
     // UpnpActionRequest_get_CtrlPtIPAddr returns a struct sockaddr_storage*.
     const struct sockaddr_storage* peerSockAddr = UpnpActionRequest_get_CtrlPtIPAddr(req);
+    QString peerIp;
     if (peerSockAddr) {
         QHostAddress clientAddr;
         if (peerSockAddr->ss_family == AF_INET) {
@@ -179,6 +202,7 @@ int DlnaHandler::handleSoapAction(const void* event) {
             const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(peerSockAddr);
             clientAddr = QHostAddress(sin6->sin6_addr.s6_addr);
         }
+        peerIp = clientAddr.toString();
         if (!clientAddr.isNull() && !SecurityManager::isLocalNetwork(clientAddr)) {
             // Reject non-local source — return 401 Invalid Action (D-08)
             UpnpActionRequest_set_ErrCode(
@@ -241,6 +265,17 @@ int DlnaHandler::handleSoapAction(const void* event) {
 
     IXML_Document* result = nullptr;
     int errCode = UPNP_E_SUCCESS;
+
+    // One screen: a controller starting playback while something else is showing
+    // replaces it, or is told the renderer is busy (UPnP AVTransport 715).
+    if (m_arbiter && strcmp(actionName, "SetAVTransportURI") == 0) {
+        if (!m_arbiter->admit(QStringLiteral("DLNA"), peerIp)) {
+            UpnpActionRequest_set_ErrCode(const_cast<UpnpActionRequest*>(req), 715);
+            return UPNP_E_SUCCESS;
+        }
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_controllerIp = peerIp;
+    }
 
     // AVTransport actions
     if (strcmp(actionName, "SetAVTransportURI") == 0) {
@@ -432,7 +467,13 @@ int DlnaHandler::onPlay(const void* /*req*/, void** result) {
         }
         // Controllers send Play repeatedly; announcing each one re-shows the
         // "connected" toast over the video.
-        if (m_connectionBridge &&
+        if (m_arbiter) {
+            if (m_arbiter->activeProtocol() != QLatin1String("DLNA")) {
+                QString ip;
+                { std::lock_guard<std::mutex> lock(m_sessionMutex); ip = m_controllerIp; }
+                m_arbiter->started(QStringLiteral("DLNA"), QStringLiteral("DLNA Controller"), ip);
+            }
+        } else if (m_connectionBridge &&
             !(m_connectionBridge->isConnected() &&
               m_connectionBridge->protocol() == QLatin1String("DLNA"))) {
             m_connectionBridge->setConnected(true, "DLNA Controller", "DLNA");
@@ -462,9 +503,7 @@ int DlnaHandler::onStop(const void* /*req*/, void** result) {
         if (m_pipeline) {
             m_pipeline->stopUri();
         }
-        if (m_connectionBridge) {
-            m_connectionBridge->setConnected(false);
-        }
+        screenReleased();
     }, Qt::QueuedConnection);
 
     {

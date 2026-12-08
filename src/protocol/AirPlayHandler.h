@@ -16,6 +16,7 @@ class MediaPipeline;
 class ConnectionBridge;
 class DiscoveryManager;
 class SecurityManager;
+class SessionArbiter;
 
 // AirPlay 2 screen mirroring receiver handler (D-02).
 // Wraps UxPlay's RAOP server and implements ProtocolHandler.
@@ -43,6 +44,10 @@ public:
     // Security integration (Phase 7 Plan 02). Call before start().
     // SecurityManager is optional — if null, all connections are admitted (backward compatible).
     void setSecurityManager(SecurityManager* sm);
+
+    // Session arbitration (one screen): optional, call before start(). Without it
+    // AirPlay's own rules apply (a second device is refused).
+    void setArbiter(SessionArbiter* arbiter);
 
     // Internal callbacks invoked from C trampolines in AirPlayHandler.cpp.
     // Public so the file-scope trampoline functions can call them without friend declarations.
@@ -79,6 +84,7 @@ private:
     ConnectionBridge* m_connectionBridge = nullptr;
     DiscoveryManager* m_discoveryManager = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
+    SessionArbiter*   m_arbiter          = nullptr;
     // GstElement pointers stored as void* to keep GStreamer headers out of this header.
     // Cast to GstElement* in the .cpp where GStreamer headers are included.
     void*             m_videoAppsrc      = nullptr;
@@ -86,6 +92,7 @@ private:
     std::string       m_deviceId;
     std::string       m_keyfilePath;
     std::string       m_currentDeviceName;  // set by onReportClientRequest
+    std::string       m_currentDeviceId;
     bool              m_running          = false;
     bool              m_audioCapsSet     = false;
     // Open RAOP connections. iOS often opens a second, short-lived socket (e.g. on

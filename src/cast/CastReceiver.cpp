@@ -182,8 +182,9 @@ void CastReceiver::onPendingConnection() {
         return;
     }
 
-    // A cast in progress cannot be interrupted by probes.
-    if (activeSession()) {
+    // A cast in progress cannot be interrupted by probes (unless the host takes
+    // newcomers: a new sender may replace it once approved).
+    if (activeSession() && !(m_host && m_host->allowConnectionWhileActive())) {
         qDebug("CastReceiver: dropping probe from %s — active session in progress",
                qPrintable(peerAddr.toString()));
         socket->disconnectFromHost();
@@ -195,6 +196,14 @@ void CastReceiver::onPendingConnection() {
     connect(session.get(), &CastSession::finished,
             this, &CastReceiver::onSessionFinished, Qt::QueuedConnection);
     m_sessions.push_back(std::move(session));
+}
+
+void CastReceiver::endActiveSession() {
+    // Copy: ending a session may finish it and change m_sessions
+    std::vector<CastSession*> active;
+    for (const auto& s : m_sessions)
+        if (s && s->isActive()) active.push_back(s.get());
+    for (CastSession* s : active) s->end();
 }
 
 void CastReceiver::onSessionFinished() {

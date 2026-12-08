@@ -10,6 +10,7 @@ class QTcpSocket;
 namespace airshow {
 
 class ConnectionBridge;
+class SessionArbiter;
 class MediaPipeline;
 class SecurityManager;
 
@@ -70,6 +71,9 @@ public:
     // are admitted (backward compatible).
     void        setSecurityManager(SecurityManager* sm);
 
+    // Session arbitration (one screen). Optional; call before start().
+    void        setArbiter(SessionArbiter* arbiter);
+
     // Public for unit testing — parses 16-byte header from raw bytes.
     // Returns false if data is shorter than kFrameHeaderSize.
     static bool parseFrameHeader(const QByteArray& data, FrameHeader& out);
@@ -90,6 +94,8 @@ private:
     ConnectionBridge* m_connectionBridge;
     MediaPipeline*    m_pipeline          = nullptr;
     SecurityManager*  m_security          = nullptr;
+    SessionArbiter*   m_arbiter           = nullptr;
+    bool              m_hasScreen         = false;  // we reported a session to the arbiter
     State             m_state             = State::Idle;
     bool              m_running           = false;
     bool              m_audioCapSet       = false;  // true after PCM caps set on audioAppsrc

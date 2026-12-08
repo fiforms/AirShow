@@ -4,6 +4,7 @@
 #include "pipeline/MediaPipeline.h"
 #include "security/SecurityManager.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 
 #include <QDebug>
 #include <QMetaObject>
@@ -55,6 +56,14 @@ void CastHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
 }
 
+void CastHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (arbiter)
+        arbiter->registerProtocol(QStringLiteral("Cast"), [this] {
+            if (m_receiver) m_receiver->endActiveSession();
+        });
+}
+
 // ── Admission ─────────────────────────────────────────────────────────────────
 
 bool CastHandler::acceptPeer(const QHostAddress& peer) {
@@ -62,19 +71,35 @@ bool CastHandler::acceptPeer(const QHostAddress& peer) {
     return SecurityManager::isLocalNetwork(peer);
 }
 
+bool CastHandler::allowConnectionWhileActive() {
+    return m_arbiter && m_arbiter->policy() == SessionArbiter::WhenBusy::Replace;
+}
+
 void CastHandler::requestApproval(const QString& senderName, const QHostAddress& peer,
                                   std::function<void(bool)> done) {
+    // Once approved, the arbiter replaces the session on screen or refuses this one
+    auto admitted = [this, peer, done = std::move(done)](bool approved) {
+        if (approved && m_arbiter) {
+            approved = m_arbiter->admit(QStringLiteral("Cast"), peer.toString());
+            if (approved) m_admittedPeer = peer.toString();
+        }
+        done(approved);
+    };
     if (!m_securityManager) {
-        done(true);
+        admitted(true);
         return;
     }
     m_securityManager->checkConnectionAsync(senderName, QStringLiteral("Cast"),
-                                            peer.toString(), std::move(done));
+                                            peer.toString(), std::move(admitted));
 }
 
 // ── Session state → HUD ───────────────────────────────────────────────────────
 
 void CastHandler::senderConnected(const QString& senderName) {
+    if (m_arbiter) {   // called on the main thread
+        m_arbiter->started(QStringLiteral("Cast"), senderName, m_admittedPeer);
+        return;
+    }
     if (!m_connectionBridge) return;
     QMetaObject::invokeMethod(m_connectionBridge, [bridge = QPointer(m_connectionBridge), senderName]() {
         if (bridge) bridge->setConnected(true, senderName, QStringLiteral("Cast"));
@@ -82,6 +107,10 @@ void CastHandler::senderConnected(const QString& senderName) {
 }
 
 void CastHandler::senderDisconnected() {
+    if (m_arbiter) {
+        m_arbiter->ended(QStringLiteral("Cast"));
+        return;
+    }
     if (!m_connectionBridge) return;
     QMetaObject::invokeMethod(m_connectionBridge, [bridge = QPointer(m_connectionBridge)]() {
         if (bridge) bridge->setConnected(false);

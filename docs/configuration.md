@@ -21,6 +21,7 @@ AirShow rewrites the file when it saves something (for example a remembered devi
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `name` | the computer's host name | Name senders see |
+| `whenBusy` | `replace` | What a new stream does when another is already showing, in any protocol: `replace` ends the current one and shows the new one (once approved); `reject` refuses the new one. A device that is already showing may always continue (next video, reconnect). `--when-busy` overrides for one run. See *When a second stream starts* in the [README](../README.md#when-a-second-stream-starts) |
 
 ## `[security]`
 

@@ -4,6 +4,7 @@
 #include "security/SecurityManager.h"
 #include "settings/AppSettings.h"
 #include "ui/ConnectionBridge.h"
+#include "protocol/SessionArbiter.h"
 
 #include <QMetaObject>
 #include <QPointer>
@@ -145,7 +146,30 @@ bool StreamHandler::allowSender(const QHostAddress& address, bool hasPassphrase)
     return hasPassphrase || SecurityManager::isLocalNetwork(address);
 }
 
+void StreamHandler::setArbiter(SessionArbiter* arbiter) {
+    m_arbiter = arbiter;
+    if (!arbiter) return;
+    // Another protocol took the screen: drop the stream (the arbiter has cleared
+    // the indicator) and go back to waiting for a sender.
+    auto replaced = [this] {
+        if (m_running && m_connected) {
+            m_connected = false;
+            endSession(QStringLiteral("replaced by another session"));
+        }
+    };
+    arbiter->registerProtocol(label(Protocol::Srt), replaced);
+    arbiter->registerProtocol(label(Protocol::Rist), replaced);
+}
+
+void StreamHandler::releaseScreen() {
+    if (!m_connected) return;
+    if (m_arbiter) m_arbiter->ended(label(m_protocol));
+    else if (m_bridge) m_bridge->setConnected(false);
+}
+
 bool StreamHandler::otherProtocolActive() const {
+    // whenBusy=replace: a stream takes the screen instead of waiting for it
+    if (m_arbiter && m_arbiter->policy() == SessionArbiter::WhenBusy::Replace) return false;
     return m_bridge && m_bridge->isConnected() &&
            m_bridge->protocol() != label(Protocol::Srt) &&
            m_bridge->protocol() != label(Protocol::Rist);
@@ -214,7 +238,7 @@ void StreamHandler::stop() {
     m_stallTimer.stop();
     ++m_generation;
     stopSources();
-    if (m_connected && m_bridge) m_bridge->setConnected(false);
+    releaseScreen();
     m_connected = false;
     qDebug("StreamHandler: stopped");
 }
@@ -357,11 +381,16 @@ void StreamHandler::onFirstFrame() {
         endSession(QStringLiteral("another protocol is mirroring"));
         return;
     }
+    const QString peer = m_peer.isEmpty() ? QStringLiteral("Stream") : m_peer;
+    if (m_arbiter && !m_arbiter->admit(label(m_protocol), peer)) {
+        endSession(QStringLiteral("another session is showing"));
+        return;
+    }
     m_noStreamTimer.stop();
     if (m_rist) m_stallTimer.start();
     m_connected = true;
-    m_bridge->setConnected(true, m_peer.isEmpty() ? QStringLiteral("Stream") : m_peer,
-                           label(m_protocol));
+    if (m_arbiter) m_arbiter->started(label(m_protocol), peer, peer);
+    else m_bridge->setConnected(true, peer, label(m_protocol));
 }
 
 void StreamHandler::endSession(const QString& why) {
@@ -370,7 +399,7 @@ void StreamHandler::endSession(const QString& why) {
     m_noStreamTimer.stop();
     m_stallTimer.stop();
     stopSources();
-    if (m_connected && m_bridge) m_bridge->setConnected(false);
+    releaseScreen();
     m_connected = false;
     // Start over: a listener waits for the next sender, a caller tries again
     const bool listening = m_protocol == Protocol::Srt ? m_config.srtListenPort > 0

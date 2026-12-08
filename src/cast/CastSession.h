@@ -56,6 +56,9 @@ public:
     // Returns true once the sender has sent CONNECT to our transportId — i.e.
     // the session is an active cast, not just a discovery probe (DeviceAuth only).
     bool isActive() const { return m_didConnect; }
+    // The host gave the screen to another session: stop streaming, tell the host
+    // the cast is over and close the connection.
+    void end();
 
     // URL to play from a media LOAD's "media" object: contentUrl if set, else
     // contentId. Newer senders send only contentUrl (e.g. GNOME Network
