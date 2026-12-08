@@ -36,10 +36,12 @@ public:
 
     // Names from a comma/space separated list ("miracast, dlna"). Returns
     // false and sets *error for an unknown name (a typo must not leave a
-    // protocol enabled by accident). Nothing is changed on failure. If a name
-    // is in both lists, disabling wins.
+    // protocol enabled by accident), or for a name in both lists (a
+    // contradiction). Nothing is changed on failure. *redundant (if given)
+    // receives the entries that changed nothing because the protocol already
+    // was in that state, e.g. "disable dlna" under the closed policy.
     bool apply(const QStringList& enableList, const QStringList& disableList,
-               QString* error);
+               QString* error, QStringList* redundant = nullptr);
 
     // Splits "a,b c" into names (trimmed, lower-cased, empties dropped).
     static QStringList splitList(const QStringList& rawValues);

@@ -44,11 +44,26 @@ TEST(ProtocolPolicyTest, LaterLayerWins) {
     EXPECT_TRUE(p.isEnabled("dlna"));
 }
 
-TEST(ProtocolPolicyTest, DisableWinsWithinOneLayer) {
+TEST(ProtocolPolicyTest, EnablingAndDisablingTheSameProtocolIsAnError) {
     ProtocolPolicy p;
     QString err;
-    ASSERT_TRUE(p.apply(L({"cast"}), L({"cast"}), &err));
-    EXPECT_FALSE(p.isEnabled("cast"));
+    EXPECT_FALSE(p.apply(L({"cast"}), L({"cast"}), &err));
+    EXPECT_NE(err.indexOf("cast"), -1);
+    EXPECT_TRUE(p.isEnabled("cast"));  // unchanged
+}
+
+TEST(ProtocolPolicyTest, ReportsEntriesThatChangeNothing) {
+    ProtocolPolicy p;
+    QString err;
+    QStringList red;
+    // Open policy: enabling is redundant, disabling is not
+    ASSERT_TRUE(p.apply(L({"cast"}), L({"dlna"}), &err, &red));
+    EXPECT_EQ(red, L({"enable cast"}));
+    // Closed policy: the other way round
+    ASSERT_TRUE(p.setPolicy("closed", &err));
+    red.clear();
+    ASSERT_TRUE(p.apply(L({"airplay"}), L({"dlna"}), &err, &red));
+    EXPECT_EQ(red, L({"disable dlna"}));
 }
 
 TEST(ProtocolPolicyTest, UnknownNameIsAnErrorAndChangesNothing) {

@@ -99,7 +99,7 @@ airshow --disable miracast,dlna              # open policy minus two protocols
 airshow --policy closed --enable airplay     # only AirPlay
 ```
 
-If a name is in both lists, disabling wins. An unknown name is an error, so a typo can't leave a protocol on by accident. AirShow logs which protocols are on at startup.
+A command-line switch that changes nothing, such as `--disable dlna` under `--policy closed` (everything is off already) or `--enable cast` under `open`, stops AirShow from starting, because it usually means the policy isn't what you think. The same name in both `--enable` and `--disable` is an error too. In the settings file, a line that changes nothing is only logged as a warning. An unknown name is an error, so a typo can't leave a protocol on by accident. AirShow logs which protocols are on at startup.
 
 ### Android (Wi-Fi Direct)
 

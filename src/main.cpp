@@ -273,7 +273,7 @@ int main(int argc, char* argv[]) {
         QStringList{QStringLiteral("disable")},
         QStringLiteral("Disable these protocols (comma separated; may be repeated). "
                        "Disabled protocols are not advertised and their ports are not "
-                       "opened. Wins over --enable. Settings file: [protocols] section, "
+                       "opened. Settings file: [protocols] section, "
                        "e.g. miracast=false."),
         QStringLiteral("protocols"));
     parser.addOption(disableOption);
@@ -392,15 +392,30 @@ int main(int argc, char* argv[]) {
         const QString policy = parser.isSet(policyOption) ? parser.value(policyOption)
                                                           : settings.protocolPolicy();
         if (!protocols.setPolicy(policy, &err)) return fail(QStringLiteral("Protocols"), err);
-        QStringList cfgDisable = settings.protocolsSetTo(false);
-        if (!settings.wifiDirectBeacon()) cfgDisable << QStringLiteral("wifi-direct");
-        if (!protocols.apply(settings.protocolsSetTo(true), cfgDisable, &err))
+        QStringList cfgRedundant;
+        if (!protocols.apply(settings.protocolsSetTo(true), settings.protocolsSetTo(false),
+                             &err, &cfgRedundant))
             return fail(QStringLiteral("Settings file [protocols]"), err);
-        QStringList cliDisable = airshow::ProtocolPolicy::splitList(parser.values(disableOption));
-        if (parser.isSet(noBeaconOption)) cliDisable << QStringLiteral("wifi-direct");
+        for (const QString& r : cfgRedundant)  // harmless in a file: just say so
+            qWarning("Settings file [protocols]: '%s' changes nothing under the %s policy",
+                     qPrintable(r), qPrintable(policy));
+        if (!settings.wifiDirectBeacon())  // deprecated alias
+            protocols.apply({}, {QStringLiteral("wifi-direct")}, nullptr);
+        // A switch that changes nothing is most likely a mistake (e.g. --disable
+        // under --policy closed, where everything is off already): refuse to start
+        QStringList cliRedundant;
         if (!protocols.apply(airshow::ProtocolPolicy::splitList(parser.values(enableOption)),
-                             cliDisable, &err))
+                             airshow::ProtocolPolicy::splitList(parser.values(disableOption)),
+                             &err, &cliRedundant))
             return fail(QStringLiteral("--enable/--disable"), err);
+        if (!cliRedundant.isEmpty()) {
+            return fail(QStringLiteral("--enable/--disable"),
+                        QStringLiteral("changes nothing: %1 (already so under the current "
+                                       "policy and settings). Remove it, or check --policy.")
+                            .arg(cliRedundant.join(QStringLiteral(", "))));
+        }
+        if (parser.isSet(noBeaconOption))  // deprecated alias
+            protocols.apply({}, {QStringLiteral("wifi-direct")}, nullptr);
         qInfo("%s", qPrintable(protocols.summary()));
         for (const QString& w : protocols.warnings()) qWarning("Protocols: %s", qPrintable(w));
     }

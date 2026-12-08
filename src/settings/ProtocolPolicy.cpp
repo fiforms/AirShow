@@ -49,7 +49,7 @@ QStringList ProtocolPolicy::splitList(const QStringList& rawValues) {
 }
 
 bool ProtocolPolicy::apply(const QStringList& enableList, const QStringList& disableList,
-                           QString* error) {
+                           QString* error, QStringList* redundant) {
     const QStringList known = knownNames();
     for (const QStringList* list : {&enableList, &disableList}) {
         for (const QString& n : *list) {
@@ -60,8 +60,20 @@ bool ProtocolPolicy::apply(const QStringList& enableList, const QStringList& dis
             }
         }
     }
-    for (const QString& n : enableList)  m_enabled[n] = true;
-    for (const QString& n : disableList) m_enabled[n] = false;  // disabling wins
+    for (const QString& n : enableList) {
+        if (disableList.contains(n)) {
+            if (error) *error = QStringLiteral("'%1' is both enabled and disabled").arg(n);
+            return false;
+        }
+    }
+    for (const QString& n : enableList) {
+        if (m_enabled.value(n) && redundant) *redundant << QStringLiteral("enable ") + n;
+        m_enabled[n] = true;
+    }
+    for (const QString& n : disableList) {
+        if (!m_enabled.value(n) && redundant) *redundant << QStringLiteral("disable ") + n;
+        m_enabled[n] = false;
+    }
     return true;
 }
 
