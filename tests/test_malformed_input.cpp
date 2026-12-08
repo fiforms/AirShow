@@ -574,7 +574,7 @@ bool connectTls(QSslSocket& sock, uint16_t port) {
 // The Cast channel accepts any 32-bit length prefix. Chromium/openscreen cap a
 // CastMessage at 64 KiB; AirShow buffers up to 4 GiB per connection, before
 // device auth or approval, for as many connections as a peer opens.
-TEST(CastFraming, KnownBug_LengthPrefixAbove64KiBIsNotRejected) {
+TEST(CastFraming, LengthPrefixAbove64KiBClosesConnection) {
     const auto& creds = castCreds();
     if (!creds.isAvailableAt(uint64_t(QDateTime::currentSecsSinceEpoch())))
         GTEST_SKIP() << "built-in Cast credentials unavailable";
