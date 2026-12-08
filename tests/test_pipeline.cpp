@@ -459,3 +459,56 @@ TEST_F(PipelineTest, pushing_from_another_thread_while_stopping_is_safe) {
         pusher.join();
     }
 }
+
+// ── URI pipeline: repeated no-more-pads (security review finding 10) ─────────
+// The first no-more-pads drops the sink of a kind the stream lacks. Chained
+// Ogg/Icecast streams emit it again; that must not touch the freed sink.
+TEST_F(PipelineTest, test_uri_repeated_no_more_pads_is_safe) {
+    VideoPolicyGuard guard;
+    const std::string path = std::string(g_get_tmp_dir()) + "/airshow-nmp-test.mp4";
+    const std::string launch =
+        "videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 "
+        "! x264enc tune=zerolatency ! h264parse ! mp4mux ! filesink location=" + path;
+    GstElement* gen = gst_parse_launch(launch.c_str(), nullptr);
+    ASSERT_NE(gen, nullptr);
+    gst_element_set_state(gen, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(gen);
+    GstMessage* msg = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND,
+        static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS;
+    if (msg) gst_message_unref(msg);
+    gst_object_unref(bus);
+    gst_element_set_state(gen, GST_STATE_NULL);
+    gst_object_unref(gen);
+    if (!ok) GTEST_SKIP() << "could not generate a video-only test clip";
+
+    std::atomic<int> rendered{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage) { ++rendered; });
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setUri("file://" + path);
+    pipeline.playUri();
+    for (int i = 0; i < 500 && rendered < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_GE(rendered.load(), 3);   // the first no-more-pads has run: audio sink dropped
+
+    GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline.uriPipeline()), "urisrc");
+    ASSERT_NE(src, nullptr);
+    // Smoke test: ASan cannot see reads inside GStreamer's own (uninstrumented)
+    // code, so count GLib CRITICALs (a freed GObject usually triggers one). This
+    // passed on the pre-fix code too: the use-after-free was not reproduced, the
+    // fix is by reading the ownership of the raw pointers.
+    static std::atomic<int> criticals;
+    criticals = 0;
+    const GLogFunc prev = g_log_set_default_handler(
+        [](const gchar* domain, GLogLevelFlags level, const gchar* message, gpointer) {
+            if (level & (G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_ERROR)) ++criticals;
+            fprintf(stderr, "[glib %s] %s\n", domain ? domain : "?", message);
+        }, nullptr);
+    for (int i = 0; i < 3; ++i) g_signal_emit_by_name(src, "no-more-pads");
+    g_log_set_default_handler(prev, nullptr);
+    EXPECT_EQ(criticals.load(), 0) << "repeated no-more-pads touched a dropped sink";
+    gst_object_unref(src);
+    pipeline.stopUri();
+    std::remove(path.c_str());
+}

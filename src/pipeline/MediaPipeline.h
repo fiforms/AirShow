@@ -149,6 +149,8 @@ public:
     // Changes with every initUriPipeline(), so a protocol can tell whether the
     // URI pipeline is still the one it started.
     uint64_t uriGeneration() const { return m_uriGeneration; }
+    // Borrowed pointer to the URI pipeline (diagnostics and tests); null if none.
+    GstElement* uriPipeline() const { return m_uriPipeline; }
     void setUri(const std::string& uri);
     void playUri();
     void pauseUri();
