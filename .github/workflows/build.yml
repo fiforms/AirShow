@@ -264,7 +264,7 @@ jobs:
         # process is still alive afterwards, print every thread's stack to see what it waits on.
         if: ${{ inputs.windows_only }}
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
@@ -278,11 +278,12 @@ jobs:
             echo "### still running after 45 s: the process hangs on exit"
             winpid=$(cat /proc/$pid/winpid)
             echo "winpid=$winpid"
-            timeout 150 gdb -p "$winpid" -batch \
+            rc=0
+            timeout 240 gdb -p "$winpid" -batch \
               -ex "set pagination off" -ex "set debuginfod enabled off" \
               -ex "info threads" -ex "thread apply all bt 30" \
-              > gdb.log 2>&1 < /dev/null
-            echo "gdb exit status: $?"
+              > gdb.log 2>&1 < /dev/null || rc=$?
+            echo "gdb exit status: $rc"
             head -n 400 gdb.log
             kill -9 $pid
           else
