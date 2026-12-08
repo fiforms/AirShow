@@ -19,6 +19,8 @@
 #include "protocol/MiracastHandler.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
+#include "security/SecurityManager.h"
+#include "settings/AppSettings.h"
 
 using namespace airshow;
 
@@ -1204,4 +1206,31 @@ TEST(MiracastRtspFraming, HeadersWithoutTerminatorAreCapped) {
 TEST(MiracastRtspFraming, WellFormedMessageKeepsSessionOpen) {
     EXPECT_FALSE(rtspPayloadClosesSession(
         "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n"));
+}
+
+// ── Repeated SOURCE_READY (security review finding 12) ───────────────────────
+// One MS-MICE connection gets one approval prompt, however many SOURCE_READY
+// messages it sends.
+TEST(MiracastMiceApproval, RepeatedSourceReadyQueuesOnePrompt) {
+    AppSettings settings;
+    settings.setRequireApproval(true);
+    SecurityManager security(settings);
+    security.setApprovalMode(SecurityManager::ApprovalMode::Prompt);
+    int prompts = 0;
+    QObject::connect(&security, &SecurityManager::requestApproval,
+                     [&](const QString&, const QString&, const QString&) { ++prompts; });
+    MiracastHandler handler(nullptr);
+    handler.setSecurityManager(&security);
+    ASSERT_TRUE(handler.start());
+    QTcpServer source;
+    ASSERT_TRUE(source.listen(QHostAddress::LocalHost, 0));
+    QTcpSocket mice;
+    mice.connectToHost(QHostAddress::LocalHost, 7250);
+    ASSERT_TRUE(mice.waitForConnected(2000));
+    const QByteArray msg = sourceReadyMessage(source.serverPort());
+    for (int i = 0; i < 1000; ++i) mice.write(msg);
+    mice.flush();
+    waitUntil([&] { return prompts > 1; }, 1500);
+    EXPECT_EQ(prompts, 1);
+    handler.stop();
 }

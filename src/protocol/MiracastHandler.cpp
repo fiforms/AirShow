@@ -203,6 +203,7 @@ void MiracastHandler::onMiceConnection() {
     m_sourceAddr = peer;
     m_miceClient = socket;
     m_miceBuffer.clear();
+    m_miceApprovalPending = false;
     ++m_approvalToken;  // replaces a Wi-Fi Direct source awaiting approval
     connect(m_miceClient, &QTcpSocket::readyRead,
             this, &MiracastHandler::onMiceData);
@@ -264,6 +265,13 @@ void MiracastHandler::parseMiceMessage(const QByteArray& data) {
 }
 
 void MiracastHandler::handleSourceReady(const QByteArray& data) {
+    // One SOURCE_READY per connection: a prompt is already open for it, or the
+    // session is under way. Repeats would queue a prompt (and a callback) each.
+    if (m_miceApprovalPending || m_state != State::WaitingSourceReady) {
+        qDebug("MiracastHandler: ignoring repeated SOURCE_READY");
+        return;
+    }
+
     // Delegate to the static parser for testability
     SourceReadyInfo info;
     if (!parseSourceReady(data, info)) {
@@ -300,6 +308,7 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
         // started meanwhile, drop the answer.
         QPointer<MiracastHandler> self(this);
         QPointer<QTcpSocket>      client(m_miceClient);
+        m_miceApprovalPending = true;
         m_securityManager->checkConnectionAsync(
             m_sourceName, QStringLiteral("Miracast"),
             approvalIdentifier(m_sourceId, {}, m_sourceAddr),
@@ -310,6 +319,7 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
                     return;
                 }
                 MiracastHandler* const h = self;
+                h->m_miceApprovalPending = false;
                 if (!approved) {
                     qDebug("MiracastHandler: connection denied by security manager");
                     client->disconnectFromHost();
