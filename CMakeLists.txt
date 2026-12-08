@@ -24,7 +24,7 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET
 pkg_check_modules(RIST IMPORTED_TARGET librist)
 add_library(airshow_rist STATIC src/protocol/RistReceiver.cpp)
 target_include_directories(airshow_rist PUBLIC src)
-target_link_libraries(airshow_rist PUBLIC PkgConfig::GST)  # glib logging
+target_link_libraries(airshow_rist PUBLIC PkgConfig::GST Qt6::Network)  # glib logging, QHostAddress
 if(RIST_FOUND)
   target_compile_definitions(airshow_rist PRIVATE AIRSHOW_HAVE_RIST=1)
   target_link_libraries(airshow_rist PUBLIC PkgConfig::RIST)

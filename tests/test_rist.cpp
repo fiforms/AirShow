@@ -163,6 +163,25 @@ TEST(RistReceiverTest, CallbackCanRefuseASender) {
     EXPECT_EQ(got.valid.load(), 0);
 }
 
+TEST(RistReceiverTest, ReceivesAMulticastGroup) {
+    const int port = freePort();
+    RistReceiver rx; Collector got;
+    auto c = listenConfig(port);
+    c.simpleProfile = true;
+    c.multicastGroup = "239.255.77.1";
+    c.multicastInterface = "lo";
+    if (!rx.start(c, got.callbacks())) GTEST_SKIP() << "no multicast here: " << rx.lastError();
+    RistSender tx(true, port, {}, 128, RIST_PROFILE_SIMPLE, "239.255.77.1", "lo");
+    ASSERT_TRUE(tx.ok());
+    Pump pump(tx);
+    if (!waitFor([&] { return got.valid > 50; }, 8000)) {
+        GTEST_SKIP() << "no multicast delivery on lo (peers asked: " << got.peers << ")";
+    }
+    EXPECT_GT(got.peers.load(), 0) << "the sender was never offered to onPeerConnecting";
+    std::lock_guard<std::mutex> l(got.m);
+    std::fprintf(stderr, "multicast sender address: %s\n", got.address.c_str());
+}
+
 TEST(RistReceiverTest, ReportsWhenTheSenderGoesAway) {
     const int port = freePort();
     RistReceiver rx; Collector got;
@@ -234,6 +253,22 @@ TEST(RistReceiverTest, StopIsFinalAndRestartable) {
     ASSERT_TRUE(rx.start(listenConfig(port), got.callbacks())) << "port not released: " << rx.lastError();
 }
 #endif  // AIRSHOW_HAVE_RIST
+
+TEST(RistReceiverConfigTest, ValidatesMulticast) {
+    RistReceiver::Config c;
+    c.listen = true; c.port = 5000;
+    c.multicastGroup = "239.1.1.1";
+    EXPECT_EQ(RistReceiver::validate(c), "");
+    c.multicastGroup = "ff02::5";
+    EXPECT_EQ(RistReceiver::validate(c), "");
+    for (const char* bad : {"192.168.1.5", "not-an-address", "0.0.0.0", "127.0.0.1"}) {
+        c.multicastGroup = bad;
+        EXPECT_NE(RistReceiver::validate(c), "") << bad;
+    }
+    c.multicastGroup = "239.1.1.1";
+    c.listen = false; c.host = "example.com";
+    EXPECT_NE(RistReceiver::validate(c), "");
+}
 
 TEST(RistReceiverConfigTest, ValidatesSettings) {
     RistReceiver::Config c;

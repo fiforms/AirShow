@@ -11,6 +11,8 @@
 
 #include <glib.h>
 
+#include <QHostAddress>
+
 namespace airshow {
 
 #ifdef AIRSHOW_HAVE_RIST
@@ -91,8 +93,20 @@ bool RistReceiver::available() {
 #endif
 }
 
+bool RistReceiver::isMulticastAddress(const std::string& text) {
+    QHostAddress a;
+    return a.setAddress(QString::fromStdString(text)) && a.isMulticast();
+}
+
 std::string RistReceiver::validate(const Config& c) {
     if (c.port <= 0 || c.port > 65535) return "port must be 1-65535";
+    if (!c.multicastGroup.empty()) {
+        if (!c.listen) return "a multicast group needs a listener, not a server to connect to";
+        if (!isMulticastAddress(c.multicastGroup)) {
+            return "the multicast group must be an IPv4 address in 224.0.0.0/4 or an IPv6 "
+                   "address in ff00::/8";
+        }
+    }
     if (!c.listen && c.host.empty()) return "a host is needed to connect to";
     if (c.simpleProfile && !c.secret.empty()) {
         return "Simple Profile has no encryption: use the Main Profile with a secret";
@@ -152,7 +166,12 @@ bool RistReceiver::start(const Config& config, Callbacks callbacks) {
     // "rist://@host:port" listens, "rist://host:port" connects. The address is
     // parsed by librist; the rest is set in the struct (not the URL) so that a
     // secret with special characters needs no escaping.
-    const std::string url = std::string("rist://") + (config.listen ? "@0.0.0.0" : config.host) +
+    std::string bindHost = "0.0.0.0";
+    if (!config.multicastGroup.empty()) {
+        bindHost = config.multicastGroup;
+        if (bindHost.find(':') != std::string::npos) bindHost = "[" + bindHost + "]";
+    }
+    const std::string url = std::string("rist://") + (config.listen ? "@" + bindHost : config.host) +
                             ":" + std::to_string(config.port);
     rist_peer_config* peerConfig = nullptr;
     if (rist_parse_address2(url.c_str(), &peerConfig) != 0 || !peerConfig) {
@@ -160,6 +179,10 @@ bool RistReceiver::start(const Config& config, Callbacks callbacks) {
     }
     peerConfig->recovery_length_min = static_cast<uint32_t>(config.latencyMs);
     peerConfig->recovery_length_max = static_cast<uint32_t>(config.latencyMs);
+    if (!config.multicastInterface.empty()) {
+        std::snprintf(peerConfig->miface, sizeof peerConfig->miface, "%s",
+                      config.multicastInterface.c_str());
+    }
     if (!config.secret.empty()) {
         std::snprintf(peerConfig->secret, sizeof peerConfig->secret, "%s", config.secret.c_str());
         peerConfig->key_size = config.aesType;
@@ -172,7 +195,9 @@ bool RistReceiver::start(const Config& config, Callbacks callbacks) {
 
     m_impl = std::move(impl);
     g_message("RistReceiver: %s %s:%d%s%s", config.listen ? "listening on" : "connecting to",
-              config.listen ? "0.0.0.0" : config.host.c_str(), config.port,
+              config.listen ? (config.multicastGroup.empty() ? "0.0.0.0" : config.multicastGroup.c_str())
+                          : config.host.c_str(),
+              config.port,
               config.simpleProfile ? " (Simple Profile)" : " (Main Profile)",
               config.secret.empty() ? "" : (config.aesType == 256 ? " AES-256" : " AES-128"));
     return true;
