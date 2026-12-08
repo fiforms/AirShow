@@ -78,7 +78,10 @@ else()
   set(UPNP_ENABLE_BACKTRACE OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(pupnp
     URL https://github.com/pupnp/pupnp/archive/refs/tags/release-22.1.8.tar.gz
-    URL_HASH SHA256=abc191bd8f083c9ae73c93d9fa6ba051d54e086430da426c97ff7d989d581fec)
+    URL_HASH SHA256=abc191bd8f083c9ae73c93d9fa6ba051d54e086430da426c97ff7d989d581fec
+    # Static, linked into airshow: keep pupnp's own install rules (headers, .a, .pc)
+    # out of our package, where they collide with libupnp-dev.
+    EXCLUDE_FROM_ALL)
   FetchContent_MakeAvailable(pupnp)
   # Consumers of the static lib must not see dllimport declarations on Windows.
   target_compile_definitions(upnp_static INTERFACE UPNP_STATIC_LIB)
