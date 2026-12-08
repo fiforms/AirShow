@@ -69,4 +69,30 @@ ffmpeg -re -i video.mp4 -c copy -f mpegts -rist_profile main -encryption 128 \
 | `ristAesType` | `128` | `128` or `256`. Must match the sender |
 | `ristLatency` | `300` | Recovery buffer in ms: how long lost packets can be recovered. This is the main part of the delay you will see; raise it (librist's own default is 1000) on a lossy link, lower it on a good network for a faster picture |
 
+### RIST multicast
+
+AirShow can join a multicast group instead of waiting on a unicast address. Multicast is normally sent as Simple Profile, so set `ristProfile=simple`.
+
+```ini
+[stream]
+ristListenPort=5004
+ristProfile=simple
+ristMulticastGroup=239.1.1.1
+ristMulticastInterface=eth0
+ristMulticastSources=192.168.1.20, 192.168.1.0/28
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `ristMulticastGroup` | empty (off) | Multicast group to join (IPv4 224.0.0.0/4 or IPv6 ff00::/8), on `ristListenPort`. Needs `ristListenPort` |
+| `ristMulticastInterface` | empty | Network interface (name or address) to join on. Set it on a machine with more than one network, or the join goes out the default route |
+| `ristMulticastSources` | empty | Sender addresses or CIDR ranges (comma or space separated) that may send without asking |
+
+**Who can send.** Anyone who can reach the group could put a picture on the screen, so a multicast sender is never accepted automatically:
+
+- **With `ristMulticastSources`**, only senders whose address is listed are shown, with no prompt. Others are ignored (logged). Addresses can be forged on a local network, so treat this as a filter, not authentication.
+- **Without it**, each new sender gets the approval prompt, even if `requireApproval` is off. The answer is not remembered, so you are asked again when the stream restarts. `--approval known-only` refuses them without asking, unless the address is already in the trusted list.
+
+A stream has no handshake, so the sender is identified when its first packets arrive. If your machine has a firewall, allow UDP on the port and its neighbour (Simple Profile uses the port for media and the next one for control) and IGMP.
+
 The rules for who can send, one stream at a time, and starting over are the same as for SRT, with the secret in place of the passphrase. A RIST stream that goes quiet is dropped after about 1.5 seconds plus the latency (librist itself only notices after several seconds). DTLS and bonding are not supported.
