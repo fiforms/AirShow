@@ -14,9 +14,9 @@ env:
 
 jobs:
   linux:
-    name: Linux tests (Ubuntu 24.04)
+    name: Linux tests (Ubuntu 26.04)
     if: ${{ !inputs.arm64_only }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
         with:
