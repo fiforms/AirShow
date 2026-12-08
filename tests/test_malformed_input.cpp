@@ -3,7 +3,7 @@
 // Every test here feeds something a hostile or broken peer on the LAN could send
 // (or a value that does not fit the length field it is written into) and checks
 // that AirShow neither corrupts memory nor hangs nor buffers without bound.
-// See SECURITY-REVIEW.md for the findings each test documents.
+// See docs/security-review.md for the findings each test documents.
 //
 // Run under AddressSanitizer/UBSan to get value out of the parser tests:
 //   cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -14,7 +14,7 @@
 //   ninja -C build/asan test_malformed_input && build/asan/tests/test_malformed_input
 //
 // Tests named *_KnownBug_* fail on the code as reviewed; they turn green once the
-// fix suggested in SECURITY-REVIEW.md lands.
+// fix suggested in docs/security-review.md lands.
 
 #include <gtest/gtest.h>
 
@@ -113,7 +113,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (!m_done) {
             std::fprintf(stderr, "\n*** HANG: %s did not return within %d ms — "
-                                 "the receiver thread is stuck (see SECURITY-REVIEW.md)\n",
+                                 "the receiver thread is stuck (see docs/security-review.md)\n",
                          what, ms);
             std::fflush(stderr);
             std::_Exit(3);

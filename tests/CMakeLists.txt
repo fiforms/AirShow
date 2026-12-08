@@ -393,7 +393,7 @@ target_link_libraries(test_protocol_policy PRIVATE GTest::gtest_main Qt6::Core)
 gtest_discover_tests(test_protocol_policy TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
 
 # Security review — malformed network input and protocol-thread concurrency.
-# See SECURITY-REVIEW.md. Tests named *_KnownBug_* document open findings.
+# See docs/security-review.md. Tests named *_KnownBug_* document open findings.
 add_executable(test_malformed_input
   test_malformed_input.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/DnsMessage.cpp

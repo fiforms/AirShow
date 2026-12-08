@@ -1,7 +1,7 @@
 /* Mutation fuzzer for the vendored libplist (bplist/XML from AirPlay senders).
  * Build: gcc -g -fsanitize=address,undefined -Ivendor/libplist/include tests/tools/plist_mutation_fuzz.c \
  *   -Lvendor/libplist/lib/x86_64-linux-gnu -l:libplist-2.0.so.4 -Wl,-rpath,$PWD/vendor/libplist/lib/x86_64-linux-gnu -o plist_fuzz
- * Run:   ./plist_fuzz 300000   (see SECURITY-REVIEW.md) */
+ * Run:   ./plist_fuzz 300000   (see docs/security-review.md) */
 #include <plist/plist.h>
 #include <stdio.h>
 #include <stdlib.h>
