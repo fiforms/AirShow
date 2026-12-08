@@ -1897,25 +1897,19 @@ bool MediaPipeline::pushStreamData(const uint8_t* data, size_t size) {
 bool MediaPipeline::playStream() {
     if (!m_streamPipeline) return false;
     // A caller-mode connect blocks the state change: run it off the caller's thread.
-    // call_async keeps its own ref on the pipeline; the cancel flag stops a late
-    // start after stopStream() (which would revive a pipeline nobody owns).
-    struct Job {
-        MediaPipeline* self;
-        std::shared_ptr<std::atomic<bool>> cancelled;
-    };
+    // stopStream() joins this thread before it drops the pipeline. (gst_element_call_async
+    // would keep its own ref, so the elements, srtsrc included, were destroyed on a pool
+    // thread after stopStream() returned and raced libsrt's shutdown at process exit.)
+    if (m_streamStartThread.joinable()) m_streamStartThread.join();
     m_streamCancelled = std::make_shared<std::atomic<bool>>(false);
-    gst_element_call_async(m_streamPipeline,
-        [](GstElement* pipeline, gpointer data) {
-            auto* job = static_cast<Job*>(data);
-            if (job->cancelled->load()) return;
-            if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE &&
-                !job->cancelled->load()) {
-                job->self->emitStreamEvent(StreamEvent::Failed,
-                                           "could not start the SRT receiver");
-            }
-        },
-        new Job{this, m_streamCancelled},
-        [](gpointer data) { delete static_cast<Job*>(data); });
+    m_streamStartThread = std::thread([this, pipeline = m_streamPipeline,
+                                       cancelled = m_streamCancelled] {
+        if (cancelled->load()) return;
+        if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE &&
+            !cancelled->load()) {
+            emitStreamEvent(StreamEvent::Failed, "could not start the SRT receiver");
+        }
+    });
     return true;
 }
 
@@ -1931,6 +1925,10 @@ void MediaPipeline::stopStream() {
     }
     // NULL first: streaming threads (which call the sync handler) are stopped
     gst_element_set_state(m_streamPipeline, GST_STATE_NULL);
+    // The start thread must be gone before the last ref is dropped, so the elements
+    // are destroyed here, not on whichever thread finishes last.
+    if (m_streamStartThread.joinable()) m_streamStartThread.join();
+    gst_element_set_state(m_streamPipeline, GST_STATE_NULL);  // in case it won the race
     GstBus* bus = gst_element_get_bus(m_streamPipeline);
     gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
     gst_object_unref(bus);

@@ -4,6 +4,7 @@
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <atomic>
+#include <thread>
 #include <optional>
 #include <functional>
 #include <cstdint>
@@ -263,6 +264,7 @@ private:
     std::mutex  m_streamPushMutex;
     std::atomic<bool> m_streamEnded{false};
     std::shared_ptr<std::atomic<bool>> m_streamCancelled;
+    std::thread m_streamStartThread;   // runs the (possibly blocking) PLAYING change
     std::mutex m_streamCallbackMutex;
     StreamEventCallback m_streamCallback;
     void emitStreamEvent(StreamEvent event, const std::string& detail);
