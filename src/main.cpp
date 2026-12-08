@@ -20,6 +20,7 @@
 #include "security/SecurityManager.h"
 #include "discovery/DiscoveryManager.h"
 #include "discovery/UpnpAdvertiser.h"
+#include "settings/ProtocolPolicy.h"
 #include "platform/WindowsFirewall.h"
 #include "protocol/AirPlayHandler.h"
 #include "protocol/CastHandler.h"
@@ -250,11 +251,32 @@ int main(int argc, char* argv[]) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("AirShow screen mirroring receiver"));
     parser.addHelpOption();
-    const QCommandLineOption noBeaconOption(
+    QCommandLineOption noBeaconOption(
         QStringList{QStringLiteral("no-beacon")},
-        QStringLiteral("Don't advertise over Wi-Fi Direct for Windows Connect (Win+K), "
-                       "for this run (Linux). To turn it off permanently, set "
-                       "wifiDirectBeacon=false under [miracast] in the settings file."));
+        QStringLiteral("Deprecated: use --disable wifi-direct."));
+    noBeaconOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    const QCommandLineOption policyOption(
+        QStringList{QStringLiteral("policy")},
+        QStringLiteral("Which protocols are on unless --enable/--disable say otherwise: "
+                       "'open' (default) enables all of them, including ones added in "
+                       "later versions; 'closed' enables none. Overrides the "
+                       "[protocols] policy setting."),
+        QStringLiteral("open|closed"));
+    parser.addOption(policyOption);
+    const QCommandLineOption enableOption(
+        QStringList{QStringLiteral("enable")},
+        QStringLiteral("Enable these protocols (comma separated; may be repeated): %1.")
+            .arg(airshow::ProtocolPolicy::knownNames().join(QStringLiteral(", "))),
+        QStringLiteral("protocols"));
+    parser.addOption(enableOption);
+    const QCommandLineOption disableOption(
+        QStringList{QStringLiteral("disable")},
+        QStringLiteral("Disable these protocols (comma separated; may be repeated). "
+                       "Disabled protocols are not advertised and their ports are not "
+                       "opened. Settings file: [protocols] section, "
+                       "e.g. miracast=false."),
+        QStringLiteral("protocols"));
+    parser.addOption(disableOption);
     parser.addOption(noBeaconOption);
     const QCommandLineOption keepWifiOption(
         QStringList{QStringLiteral("keep-wifi")},
@@ -357,9 +379,51 @@ int main(int argc, char* argv[]) {
         settings.setFirstLaunchComplete();
     }
 
+    // Which protocols are on: policy, then settings file, then command line.
+    // wifiDirectBeacon=false and --no-beacon are deprecated aliases for
+    // disabling wifi-direct.
+    airshow::ProtocolPolicy protocols;
+    {
+        const auto fail = [](const QString& what, const QString& err) {
+            qCritical("%s: %s", qPrintable(what), qPrintable(err));
+            return 2;
+        };
+        QString err;
+        const QString policy = parser.isSet(policyOption) ? parser.value(policyOption)
+                                                          : settings.protocolPolicy();
+        if (!protocols.setPolicy(policy, &err)) return fail(QStringLiteral("Protocols"), err);
+        QStringList cfgRedundant;
+        if (!protocols.apply(settings.protocolsSetTo(true), settings.protocolsSetTo(false),
+                             &err, &cfgRedundant))
+            return fail(QStringLiteral("Settings file [protocols]"), err);
+        for (const QString& r : cfgRedundant)  // harmless in a file: just say so
+            qWarning("Settings file [protocols]: '%s' changes nothing under the %s policy",
+                     qPrintable(r), qPrintable(policy));
+        if (!settings.wifiDirectBeacon())  // deprecated alias
+            protocols.apply({}, {QStringLiteral("wifi-direct")}, nullptr);
+        // A switch that changes nothing is most likely a mistake (e.g. --disable
+        // under --policy closed, where everything is off already): refuse to start
+        QStringList cliRedundant;
+        if (!protocols.apply(airshow::ProtocolPolicy::splitList(parser.values(enableOption)),
+                             airshow::ProtocolPolicy::splitList(parser.values(disableOption)),
+                             &err, &cliRedundant))
+            return fail(QStringLiteral("--enable/--disable"), err);
+        if (!cliRedundant.isEmpty()) {
+            return fail(QStringLiteral("--enable/--disable"),
+                        QStringLiteral("changes nothing: %1 (already so under the current "
+                                       "policy and settings). Remove it, or check --policy.")
+                            .arg(cliRedundant.join(QStringLiteral(", "))));
+        }
+        if (parser.isSet(noBeaconOption))  // deprecated alias
+            protocols.apply({}, {QStringLiteral("wifi-direct")}, nullptr);
+        qInfo("%s", qPrintable(protocols.summary()));
+        for (const QString& w : protocols.warnings()) qWarning("Protocols: %s", qPrintable(w));
+    }
+    const auto on = [&protocols](const char* n) { return protocols.isEnabled(QString::fromLatin1(n)); };
+
     airshow::DiscoveryManager discovery(&settings);
-    discovery.setWifiDirectBeaconEnabled(settings.wifiDirectBeacon() &&
-                                         !parser.isSet(noBeaconOption));
+    discovery.setWifiDirectBeaconEnabled(protocols.isEnabled(QStringLiteral("wifi-direct")));
+    discovery.setProtocolPolicy(&protocols);
     discovery.setWifiDirectDropStation(parser.isSet(keepWifiOption)
                                            ? QStringLiteral("never")
                                            : settings.dropWifiForWifiDirect());
@@ -436,7 +500,7 @@ int main(int argc, char* argv[]) {
 
     // DLNA handler (Phase 5) — must be created before upnpAdvertiser.start()
     // so the SOAP callback cookie points to a live handler.
-    {
+    if (on("dlna")) {
         auto dlnaHandler = std::make_unique<airshow::DlnaHandler>(window.connectionBridge());
         auto* dlnaRawPtr = dlnaHandler.get(); // raw ptr for UpnpAdvertiser before ownership transfer
 
@@ -450,7 +514,7 @@ int main(int argc, char* argv[]) {
     }
 
     // AirPlay handler (Phase 4)
-    {
+    if (on("airplay")) {
         std::string deviceId = discovery.deviceId();
         std::string keyfilePath = (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                                    + "/airplay.key").toStdString();
@@ -472,7 +536,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Google Cast handler (Phase 6)
-    {
+    if (on("cast")) {
         auto castHandler = std::make_unique<airshow::CastHandler>(
             window.connectionBridge());
         // Phase 7: Wire SecurityManager for async approval + RFC1918 filter
@@ -482,7 +546,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Miracast (MS-MICE) handler (Phase 8) — Windows wireless display mirroring (MIRA-01)
-    {
+    if (on("miracast")) {
         auto miracastHandler = std::make_unique<airshow::MiracastHandler>(
             window.connectionBridge());
         // Phase 7: Wire SecurityManager for connection approval + RFC1918 filter
@@ -522,7 +586,7 @@ int main(int argc, char* argv[]) {
     }
 
     // AirShow custom protocol handler (Phase 9) -- companion sender on port 7400
-    {
+    if (on("airshow")) {
         auto airshowHandler = std::make_unique<airshow::AirShowHandler>(
             window.connectionBridge());
         airshowHandler->setSecurityManager(&securityManager);
@@ -531,7 +595,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Start DLNA advertisement now that DlnaHandler is wired via setDlnaHandler (D-02)
-    if (!upnpAdvertiser.start()) {
+    if (on("dlna") && !upnpAdvertiser.start()) {
         qWarning("DLNA advertisement failed — renderer will not appear in DLNA controllers");
     }
 

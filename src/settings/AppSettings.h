@@ -31,6 +31,16 @@ public:
     // Mark first-launch as complete. Call after firewall rules are registered.
     void setFirstLaunchComplete();
 
+    // --- Protocols (see ProtocolPolicy) -------------------------------------
+
+    // "open" (default: every protocol on unless turned off) or "closed" (every
+    // protocol off unless turned on). Key: "protocols/policy"
+    QString protocolPolicy() const;
+
+    // Protocols set to true / false in the [protocols] section, e.g.
+    // "miracast=false". Names are not checked here (ProtocolPolicy does).
+    QStringList protocolsSetTo(bool enabled) const;
+
     // --- Miracast ---------------------------------------------------------
 
     // Whether to advertise the receiver over Wi-Fi Direct so it appears in

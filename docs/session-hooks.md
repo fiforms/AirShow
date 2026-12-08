@@ -239,7 +239,7 @@ your own script, which can read `AIRSHOW_SESSION`, `AIRSHOW_DEVICE` and
   Direct support. The Pi's single radio leaves your network's channel while
   it listens for Wi-Fi Direct scans (200 ms of every 2 s, paused while
   someone is casting). If you don't need Win+K or Android Miracast, pass
-  `--no-beacon`. See *Miracast discovery (Linux)* in the main README.
+  `--disable wifi-direct` (`--no-beacon` still works but is deprecated). See *Miracast discovery (Linux)* in the main README.
 - Turn Wi-Fi power saving off on a kiosk that is always plugged in: with it
   on, streams arrive in bursts with lost packets. See *Android (Wi-Fi
   Direct)* in the main README.

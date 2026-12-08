@@ -39,6 +39,26 @@ QString AppSettings::defaultReceiverName() {
 }
 
 // ---------------------------------------------------------------------------
+// Protocols
+// ---------------------------------------------------------------------------
+
+QString AppSettings::protocolPolicy() const {
+    QSettings s;
+    return s.value(QStringLiteral("protocols/policy"), QStringLiteral("open")).toString();
+}
+
+QStringList AppSettings::protocolsSetTo(bool enabled) const {
+    QSettings s;
+    s.beginGroup(QStringLiteral("protocols"));
+    QStringList out;
+    for (const QString& key : s.childKeys()) {
+        if (key.compare(QLatin1String("policy"), Qt::CaseInsensitive) == 0) continue;
+        if (s.value(key).toBool() == enabled) out << key.toLower();
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Miracast
 // ---------------------------------------------------------------------------
 

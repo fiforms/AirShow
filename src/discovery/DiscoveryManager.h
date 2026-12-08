@@ -9,6 +9,7 @@ namespace airshow {
 class ServiceAdvertiser;
 class AppSettings;
 class WifiDirectBeacon;
+class ProtocolPolicy;
 struct WifiDirectSource;
 
 // Owns the ServiceAdvertiser backend and registers these service records:
@@ -29,6 +30,9 @@ public:
     // receiver in Windows Connect (Win+K). Default: true. main.cpp sets it from
     // AppSettings::wifiDirectBeacon() and the --no-beacon switch. Call before start().
     void setWifiDirectBeaconEnabled(bool enabled) { m_wifiDirectEnabled = enabled; }
+    // Only advertise the protocols the policy enables (null: all). Must outlive
+    // this object. Call before start().
+    void setProtocolPolicy(const ProtocolPolicy* policy) { m_policy = policy; }
     // Disconnect Wi-Fi while an Android Wi-Fi Direct group forms: "auto" (default),
     // "always" or "never" (see WifiDirectBeacon::DropStation).
     void setWifiDirectDropStation(const QString& mode);
@@ -75,6 +79,8 @@ private:
     std::unique_ptr<WifiDirectBeacon>  m_wifiDirect;
     bool                             m_running = false;
     bool                             m_wifiDirectEnabled = true;
+    const ProtocolPolicy*            m_policy = nullptr;
+    bool protocolEnabled(const char* name) const;
 
     // Read device MAC address of first non-loopback NIC for AirPlay deviceid TXT field.
     static std::string readMacAddress();
