@@ -178,6 +178,9 @@ gtest_discover_tests(test_dlna TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
 # Cast CASTV2 unit tests (Phase 06 Plan 01)
 # CAST_PROTO_SRCS and CAST_PROTO_HDRS are set as CACHE INTERNAL in the parent CMakeLists.txt
 # (populated by protobuf_generate_cpp before add_subdirectory(tests))
+# GENERATED is directory-scoped: mark the protobuf outputs here too, or this
+# directory's autogen step looks for them as ordinary source files.
+set_source_files_properties(${CAST_PROTO_SRCS} ${CAST_PROTO_HDRS} PROPERTIES GENERATED TRUE)
 add_executable(test_cast
   test_cast.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/CastHandler.cpp
