@@ -41,6 +41,14 @@ public:
     bool wifiDirectBeacon() const;
     void setWifiDirectBeacon(bool v);
 
+    // Whether to disconnect the Wi-Fi network while an Android phone's Wi-Fi
+    // Direct group forms, and reconnect afterwards: "auto" (default: only after
+    // a group failed with Wi-Fi connected), "always" or "never". The
+    // --keep-wifi switch means "never" for one run.
+    // Key: "miracast/dropWifi"
+    QString dropWifiForWifiDirect() const;
+    void setDropWifiForWifiDirect(const QString& v);
+
     // Highest video resolution offered to Miracast sources: "1080" (up to
     // 1080p60), "720" (up to 720p30), or "auto" (default): 720 on ARM boards
     // without VA-API hardware decode (e.g. Raspberry Pi), whose software

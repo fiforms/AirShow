@@ -92,6 +92,15 @@ public:
     void rename(const QString& deviceName);
     bool isActive() const { return m_active.load(); }
 
+    // Whether to disconnect the Wi-Fi station while an Android Wi-Fi Direct
+    // group forms (and reconnect after). On some adapters the group fails
+    // while the station is connected; disconnecting costs the network for the
+    // session. Auto (default): leave it connected, and once a group fails
+    // while it was connected, disconnect for later attempts. Settable any time.
+    enum class DropStation { Auto, Always, Never };
+    void setDropStation(DropStation m) { m_dropStation.store(static_cast<int>(m)); }
+    DropStation dropStation() const { return static_cast<DropStation>(m_dropStation.load()); }
+
     // For when the beacon is disabled: if a previous run was killed while the
     // beacon was on, restore the P2P settings it saved. Asynchronous.
     void recoverStaleState();
@@ -135,6 +144,7 @@ private:
     QString           m_deviceName;
     std::function<void(const WifiDirectSource&)> m_sourceHandler;
     std::atomic<bool> m_active{false};
+    std::atomic<int> m_dropStation{0};  // DropStation
     std::atomic<bool> m_applyPending{false};
 };
 

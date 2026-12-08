@@ -44,6 +44,18 @@ DiscoveryManager::~DiscoveryManager() {
     stop();
 }
 
+void DiscoveryManager::setWifiDirectDropStation(const QString& mode) {
+    using M = WifiDirectBeacon::DropStation;
+    const QString m = mode.trimmed().toLower();
+    if (m == QLatin1String("always"))     m_wifiDirect->setDropStation(M::Always);
+    else if (m == QLatin1String("never")) m_wifiDirect->setDropStation(M::Never);
+    else {
+        if (m != QLatin1String("auto"))
+            qWarning("Unknown miracast/dropWifi '%s' — using auto", qPrintable(mode));
+        m_wifiDirect->setDropStation(M::Auto);
+    }
+}
+
 void DiscoveryManager::setWifiDirectListenPaused(bool paused) {
     m_wifiDirect->setListenPaused(paused);
 }

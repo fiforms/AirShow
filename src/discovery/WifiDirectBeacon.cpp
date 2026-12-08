@@ -274,6 +274,9 @@ struct WifiDirectBeacon::Impl : QObject {
     QString           groupSourceAddr;         // from the GroupStarted signal
     QTimer            addressTimer;            // waits for the group's IPv4 address
     int               addressWaitedMs = 0;
+    std::string       stationConn;             // connection dropStation() took down
+    bool              stationNeedsDrop = false;  // Auto: a group failed with Wi-Fi up
+    bool              stationDropped = false;  // dropStation() active
 
     ~Impl() override {
         unsubscribe();
@@ -582,6 +585,14 @@ struct WifiDirectBeacon::Impl : QObject {
                 g_message("WifiDirectBeacon: Wi-Fi Direct connection with '%s' failed (%s)",
                           qPrintable(pendingSource.name), name.c_str());
                 pendingPeer.clear();
+                if (!stationDropped && owner->dropStation() == DropStation::Auto &&
+                    stationConnected()) {
+                    stationNeedsDrop = true;
+                    g_message("WifiDirectBeacon: the group failed while %s was connected to "
+                              "Wi-Fi; Wi-Fi will be disconnected for the next attempt (try "
+                              "casting again)", ifname.c_str());
+                }
+                restoreStation();
             }
         }
     }
@@ -637,6 +648,7 @@ struct WifiDirectBeacon::Impl : QObject {
         bool ok;
         if (!nmDevice.empty()) {
             via = "NetworkManager";
+            dropStation();
             ok = nmActivate(nmDevice, name, mac, &err);
         } else {
             via = "wpa_supplicant";
@@ -650,6 +662,7 @@ struct WifiDirectBeacon::Impl : QObject {
                       "via %s: %s", qPrintable(name), via.c_str(), explain(err).c_str());
             g_clear_error(&err);
             pendingPeer.clear();
+            restoreStation();
         }
     }
 
@@ -678,6 +691,109 @@ struct WifiDirectBeacon::Impl : QObject {
         g_variant_iter_free(it);
         g_variant_unref(r);
         return found;
+    }
+
+    // Wi-Fi Direct and a station connection on the same radio often fail
+    // (the group lands on the station's channel and the driver refuses to
+    // authenticate: GroupFormationFailure). Drop the station connection while
+    // the group forms and put it back afterwards.
+    std::string nmStationDevice() {
+        GVariant* r = g_dbus_connection_call_sync(
+            bus, kNmService, kNmPath, kNmIf, "GetDeviceByIpIface", g_variant_new("(s)", ifname.c_str()),
+            G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, kTimeoutMs, nullptr, nullptr);
+        if (!r) return {};
+        const gchar* path = nullptr;
+        g_variant_get(r, "(&o)", &path);
+        std::string out = path ? path : "";
+        g_variant_unref(r);
+        return out;
+    }
+
+    bool nmSetAutoconnect(const std::string& dev, bool on) {
+        GVariant* r = g_dbus_connection_call_sync(
+            bus, kNmService, dev.c_str(), kPropsIf, "Set",
+            g_variant_new("(ssv)", kNmDeviceIf, "Autoconnect", g_variant_new_boolean(on)),
+            nullptr, G_DBUS_CALL_FLAGS_NONE, kTimeoutMs, nullptr, nullptr);
+        if (r) g_variant_unref(r);
+        return r != nullptr;
+    }
+
+    bool stationConnected() {
+        const std::string dev = nmStationDevice();
+        if (dev.empty()) return false;
+        GVariant* st = nmProperty(dev.c_str(), "State");
+        const guint32 state = st ? g_variant_get_uint32(st) : 0;
+        if (st) g_variant_unref(st);
+        return state >= 40;
+    }
+
+    void dropStation() {
+        if (stationDropped) return;
+        const auto mode = owner->dropStation();
+        if (mode == DropStation::Never) return;
+        if (mode == DropStation::Auto && !stationNeedsDrop) return;
+        const std::string dev = nmStationDevice();
+        if (dev.empty()) return;
+        GVariant* st = nmProperty(dev.c_str(), "State");
+        const guint32 state = st ? g_variant_get_uint32(st) : 0;
+        if (st) g_variant_unref(st);
+        if (state < 40) return;  // not connected / connecting: nothing in the way
+        // Remember the connection so restoreStation() can bring it back
+        stationConn.clear();
+        if (GVariant* ac = nmProperty(dev.c_str(), "ActiveConnection")) {
+            const std::string acPath = g_variant_get_string(ac, nullptr);
+            g_variant_unref(ac);
+            if (acPath.size() > 1) {
+                GVariant* r = g_dbus_connection_call_sync(
+                    bus, kNmService, acPath.c_str(), kPropsIf, "Get",
+                    g_variant_new("(ss)", "org.freedesktop.NetworkManager.Connection.Active",
+                                  "Connection"),
+                    G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, kTimeoutMs, nullptr, nullptr);
+                if (r) {
+                    GVariant* v = nullptr;
+                    g_variant_get(r, "(v)", &v);
+                    stationConn = g_variant_get_string(v, nullptr);
+                    g_variant_unref(v);
+                    g_variant_unref(r);
+                }
+            }
+        }
+        nmSetAutoconnect(dev, false);
+        GVariant* r = g_dbus_connection_call_sync(
+            bus, kNmService, dev.c_str(), kNmDeviceIf, "Disconnect", nullptr, nullptr,
+            G_DBUS_CALL_FLAGS_NONE, kNmActivateTimeoutMs, nullptr, nullptr);
+        if (!r) { nmSetAutoconnect(dev, true); return; }
+        g_variant_unref(r);
+        stationDropped = true;
+        // Disconnect returns early: wait until the device is down and has reset
+        // its MAC address, or the new group interface can clash with it
+        for (int i = 0; i < 50; ++i) {
+            GVariant* s2 = nmProperty(dev.c_str(), "State");
+            const guint32 now = s2 ? g_variant_get_uint32(s2) : 0;
+            if (s2) g_variant_unref(s2);
+            if (now < 40) break;
+            g_usleep(100 * 1000);
+        }
+        g_usleep(1000 * 1000);
+        g_message("WifiDirectBeacon: disconnected %s from its Wi-Fi network while the "
+                  "Wi-Fi Direct group forms (reconnects afterwards)", ifname.c_str());
+    }
+
+    void restoreStation() {
+        if (!stationDropped) return;
+        stationDropped = false;
+        const std::string dev = nmStationDevice();
+        if (dev.empty()) return;
+        nmSetAutoconnect(dev, true);
+        // A manual disconnect blocks autoreconnect: activate the saved connection
+        if (!stationConn.empty()) {
+            GVariant* r = g_dbus_connection_call_sync(
+                bus, kNmService, kNmPath, kNmIf, "ActivateConnection",
+                g_variant_new("(ooo)", stationConn.c_str(), dev.c_str(), "/"),
+                nullptr, G_DBUS_CALL_FLAGS_NONE, kNmActivateTimeoutMs, nullptr, nullptr);
+            if (r) g_variant_unref(r);
+            stationConn.clear();
+        }
     }
 
     GVariant* nmProperty(const char* path, const char* prop) {
@@ -818,6 +934,7 @@ struct WifiDirectBeacon::Impl : QObject {
         groupActive = false;
         groupIfname.clear();
         pendingPeer.clear();
+        restoreStation();
         if (!accepting) return;
         // NetworkManager clears the WFD IEs when the connection goes away, and
         // listening stops while in a group: advertise again.
@@ -832,6 +949,7 @@ struct WifiDirectBeacon::Impl : QObject {
     // QSettings) if wpa_supplicant can't be reached, so a later run can retry.
     void restore() {
         accepting = false;
+        if (bus) restoreStation();
         unsubscribe();
         addressTimer.stop();
         if (!savedConfig || !bus || ifacePath.empty()) return;

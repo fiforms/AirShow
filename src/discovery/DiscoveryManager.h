@@ -1,4 +1,5 @@
 #pragma once
+#include <QString>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,6 +29,9 @@ public:
     // receiver in Windows Connect (Win+K). Default: true. main.cpp sets it from
     // AppSettings::wifiDirectBeacon() and the --no-beacon switch. Call before start().
     void setWifiDirectBeaconEnabled(bool enabled) { m_wifiDirectEnabled = enabled; }
+    // Disconnect Wi-Fi while an Android Wi-Fi Direct group forms: "auto" (default),
+    // "always" or "never" (see WifiDirectBeacon::DropStation).
+    void setWifiDirectDropStation(const QString& mode);
 
     // Called when a source (Android) has joined over Wi-Fi Direct and waits
     // for the sink to start the Miracast RTSP session. See WifiDirectBeacon.
