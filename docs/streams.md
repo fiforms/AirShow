@@ -36,7 +36,13 @@ srtPassphrase=a passphrase of 10 to 79 characters
 
 **Who can send.** SRT has no pairing and enabling the receiver is your consent, so there is no approval prompt. With no passphrase, a listener takes only senders on the local network and the stream is unencrypted (AirShow logs a warning). With a passphrase it takes senders from anywhere, since the passphrase is the credential: this is what makes a stream over the internet possible, so open the UDP port in your router only with one set.
 
-**One at a time.** One stream is shown at a time, and a stream never takes over while another protocol is mirroring. When a stream ends, a listener waits for the next sender and a caller tries again every five seconds. The HUD shows the sender's address (or the server's) and "SRT".
+**One at a time.** One stream is shown at a time. What happens when a second one starts depends on `whenBusy` (`[receiver]`, or `--when-busy`; see the [README](../README.md#when-a-second-stream-starts)):
+
+- **Another protocol while a stream is showing.** With `replace` (the default) it ends the stream and takes the screen; with `reject` it is refused and the stream carries on.
+- **A stream while another protocol is showing.** With `replace` the stream takes the screen when its first picture arrives, ending the other session; with `reject` the stream is dropped and a listener waits again (a caller retries).
+- **A second SRT or RIST sender while one is connected.** Refused in both modes. An SRT or RIST listener serves one sender at a time, so `replace` cannot swap senders; the second one must wait until the first disconnects. Only the connected sender's stream is ever shown.
+
+When a stream ends, a listener waits for the next sender and a caller tries again every five seconds. The HUD shows the sender's address (or the server's) and "SRT".
 
 ## RIST
 

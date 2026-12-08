@@ -190,7 +190,7 @@ maxResolution=1080
 
 ### SRT and RIST streams
 
-AirShow can show a live SRT or RIST video stream, listening for a sender or connecting out to a stream server. It is off until you set it up in the settings file. See [docs/streams.md](docs/streams.md) for setup, options and security.
+AirShow can show a live SRT or RIST video stream, listening for a sender or connecting out to a stream server. It is off until you set it up in the settings file. See [docs/streams.md](docs/streams.md) for setup, options and security. With `whenBusy=replace` a stream replaces, and is replaced by, other protocols, but a second SRT/RIST sender is always refused while one is connected.
 
 ## Build from source
 
