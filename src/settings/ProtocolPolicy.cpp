@@ -10,7 +10,8 @@ const QList<ProtocolPolicy::Info>& ProtocolPolicy::known() {
         {QStringLiteral("cast"),        QStringLiteral("Google Cast (Chrome, Android apps)")},
         {QStringLiteral("dlna"),        QStringLiteral("DLNA / UPnP media renderer")},
         {QStringLiteral("miracast"),    QStringLiteral("Miracast over the network (Windows, MS-MICE)")},
-        {QStringLiteral("wifi-direct"), QStringLiteral("Wi-Fi Direct for Miracast (Win+K list, Android phones; needs miracast)")},
+        {QStringLiteral("wifi-direct"), QStringLiteral("Wi-Fi Direct for Miracast (Win+K list; needs miracast)")},
+        {QStringLiteral("wifi-direct-sources"), QStringLiteral("Accept Wi-Fi Direct connections from sources such as Android phones (needs wifi-direct)")},
         {QStringLiteral("airshow"),     QStringLiteral("AirShow companion sender")},
     };
     return list;
@@ -80,6 +81,7 @@ bool ProtocolPolicy::apply(const QStringList& enableList, const QStringList& dis
 bool ProtocolPolicy::isEnabled(const QString& name) const {
     const bool on = m_enabled.value(name, false);
     if (name == QLatin1String("wifi-direct")) return on && m_enabled.value(QStringLiteral("miracast"), false);
+    if (name == QLatin1String("wifi-direct-sources")) return on && isEnabled(QStringLiteral("wifi-direct"));
     return on;
 }
 
@@ -101,6 +103,11 @@ QStringList ProtocolPolicy::warnings() const {
         !m_enabled.value(QStringLiteral("miracast"))) {
         w << QStringLiteral("wifi-direct is enabled but miracast is not: Wi-Fi Direct stays "
                             "off (it only carries Miracast)");
+    }
+    if (m_enabled.value(QStringLiteral("wifi-direct-sources")) &&
+        !isEnabled(QStringLiteral("wifi-direct"))) {
+        w << QStringLiteral("wifi-direct-sources is enabled but wifi-direct is not: no "
+                            "Wi-Fi Direct connections are accepted (it needs the beacon)");
     }
     return w;
 }

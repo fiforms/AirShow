@@ -57,6 +57,14 @@ void DiscoveryManager::setWifiDirectDropStation(const QString& mode) {
     }
 }
 
+void DiscoveryManager::setWifiDirectAcceptSources(bool accept) {
+    m_wifiDirect->setAcceptSources(accept);
+}
+
+void DiscoveryManager::setWifiDirectSourceFilter(std::function<bool(const QString&)> filter) {
+    m_wifiDirect->setSourceFilter(std::move(filter));
+}
+
 void DiscoveryManager::setWifiDirectListenPaused(bool paused) {
     m_wifiDirect->setListenPaused(paused);
 }

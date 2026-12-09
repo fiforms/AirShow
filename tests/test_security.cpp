@@ -486,6 +486,18 @@ TEST_F(SecurityManagerCheckTest, ApprovalStoresDeviceName) {
     EXPECT_EQ(settings->trustedDeviceProtocol("miracast:749678"), "Miracast");
 }
 
+// refusesWithoutAsking(): what lets the Wi-Fi Direct beacon ignore a request
+// whose group would be rejected anyway
+TEST_F(SecurityManagerCheckTest, RefusesWithoutAskingOnlyForUnknownInKnownOnlyMode) {
+    settings->addTrustedDevice("wifi-direct:9e:73:b1:55:c1:57", "Phone", "Miracast");
+    EXPECT_FALSE(manager->refusesWithoutAsking("wifi-direct:aa:aa:aa:aa:aa:aa"));  // prompt/settings mode
+    manager->setApprovalMode(airshow::SecurityManager::ApprovalMode::Prompt);
+    EXPECT_FALSE(manager->refusesWithoutAsking("wifi-direct:aa:aa:aa:aa:aa:aa"));
+    manager->setApprovalMode(airshow::SecurityManager::ApprovalMode::KnownOnly);
+    EXPECT_FALSE(manager->refusesWithoutAsking("wifi-direct:9e:73:b1:55:c1:57"));
+    EXPECT_TRUE(manager->refusesWithoutAsking("wifi-direct:aa:aa:aa:aa:aa:aa"));
+}
+
 // --approval known-only: remembered devices are admitted, others rejected
 // without a prompt (no requestApproval, so no session hook runs)
 TEST_F(SecurityManagerCheckTest, KnownOnlyRejectsUnknownWithoutPrompt) {

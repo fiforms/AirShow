@@ -86,6 +86,38 @@ TEST(ProtocolPolicyTest, WifiDirectNeedsMiracast) {
     EXPECT_TRUE(p.warnings().isEmpty());
 }
 
+TEST(ProtocolPolicyTest, WifiDirectSourcesIsSeparateFromTheBeacon) {
+    ProtocolPolicy p;
+    QString err;
+    ASSERT_TRUE(p.apply({}, L({"wifi-direct-sources"}), &err)) << qPrintable(err);
+    EXPECT_FALSE(p.isEnabled("wifi-direct-sources"));
+    EXPECT_TRUE(p.isEnabled("wifi-direct"));  // Win+K discovery stays
+    EXPECT_TRUE(p.isEnabled("miracast"));
+    EXPECT_TRUE(p.warnings().isEmpty());
+}
+
+TEST(ProtocolPolicyTest, WifiDirectSourcesNeedsTheBeacon) {
+    ProtocolPolicy p;
+    QString err;
+    ASSERT_TRUE(p.apply({}, L({"wifi-direct"}), &err));
+    EXPECT_FALSE(p.isEnabled("wifi-direct-sources"));
+    EXPECT_FALSE(p.warnings().isEmpty());
+    ProtocolPolicy q;
+    ASSERT_TRUE(q.apply({}, L({"miracast"}), &err));
+    EXPECT_FALSE(q.isEnabled("wifi-direct-sources"));
+}
+
+TEST(ProtocolPolicyTest, ClosedPolicyWindowsOnly) {
+    ProtocolPolicy p;
+    QString err;
+    ASSERT_TRUE(p.setPolicy("closed", &err));
+    ASSERT_TRUE(p.apply(L({"miracast", "wifi-direct"}), {}, &err)) << qPrintable(err);
+    EXPECT_TRUE(p.isEnabled("wifi-direct"));
+    EXPECT_FALSE(p.isEnabled("wifi-direct-sources"));
+    ASSERT_TRUE(p.apply(L({"wifi-direct-sources"}), {}, &err));
+    EXPECT_TRUE(p.isEnabled("wifi-direct-sources"));
+}
+
 TEST(ProtocolPolicyTest, SplitListHandlesCommasSpacesAndCase) {
     EXPECT_EQ(ProtocolPolicy::splitList({"Miracast, dlna", " cast ,,"}),
               L({"miracast", "dlna", "cast"}));
