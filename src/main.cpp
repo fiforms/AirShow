@@ -224,7 +224,7 @@ static void notifySystemdReady() {
 }
 #endif
 
-int main(int argc, char* argv[]) {
+static int runAirShow(int argc, char* argv[]) {
     // --list-remembered / --forget-remembered: settings only, so they run
     // before GStreamer or a display is needed (works over SSH)
     {
@@ -758,5 +758,20 @@ int main(int argc, char* argv[]) {
     discovery.stop();
     upnpAdvertiser.stop();
     airshow::ensureConfigHeader();  // after the last save: QSettings drops comments
+    return result;
+}
+
+int main(int argc, char* argv[]) {
+    const int result = runAirShow(argc, argv);  // every local is destroyed on return
+#ifdef _WIN32
+    // Windows only: end the process here instead of returning into the CRT's exit.
+    // After a refused or failed SRT connection, libsrt.dll's exit-time destructor
+    // (srt_cleanup) blocks forever in libwinpthread, waiting to join a worker thread
+    // that Windows has already killed, so the process never exits. Everything of ours
+    // has been torn down by now, so skipping the DLL unload loses nothing.
+    // TODO (TODO.md, "Windows: SRT exit hang"): find the root cause and drop this.
+    std::fflush(nullptr);
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(result));
+#endif
     return result;
 }

@@ -7,6 +7,14 @@
 #include <QUdpSocket>
 #include <gst/gst.h>
 
+#include <cstdio>
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 #include <chrono>
 #include <functional>
 #include <string>
@@ -17,6 +25,24 @@
 namespace streamtest {
 
 using Mode = airshow::MediaPipeline::StreamSourceConfig::Mode;
+
+// Windows: libsrt.dll's exit-time destructor (srt_cleanup) blocks forever in libwinpthread after a
+// refused or failed SRT connection (it waits to join a thread Windows already killed), so the test
+// process never exits. Same workaround as main() in src/main.cpp: once gtest has printed its
+// result, end the process without unloading DLLs. TODO (TODO.md): find the root cause.
+#ifdef _WIN32
+class ExitWithoutDllUnload : public ::testing::EmptyTestEventListener {
+    void OnTestProgramEnd(const ::testing::UnitTest& unit) override {
+        std::fflush(nullptr);
+        TerminateProcess(GetCurrentProcess(), unit.Passed() ? 0 : 1);
+    }
+};
+#endif
+inline void installExitWorkaround() {
+#ifdef _WIN32
+    ::testing::UnitTest::GetInstance()->listeners().Append(new ExitWithoutDllUnload);
+#endif
+}
 
 bool waitFor(const std::function<bool()>& done, int timeoutMs = 10000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);

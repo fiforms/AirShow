@@ -25,6 +25,7 @@ class StreamHandlerEnvironment : public ::testing::Environment {
 public:
     void SetUp() override {
         qputenv("AIRSHOW_NULL_AUDIO_SINK", "1");
+        streamtest::installExitWorkaround();
         if (!QCoreApplication::instance()) {
             new QCoreApplication(s_argc, const_cast<char**>(s_argv));
         }

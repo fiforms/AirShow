@@ -20,6 +20,18 @@ that branch (Miracast code is untouched).
 
 ## SRT / stream receiver follow-ups
 
+- Windows: **SRT exit hang, root cause unknown** (workaround in place). After a refused or failed SRT
+  connection (wrong passphrase, unencrypted sender refused, caller with no server) the process
+  never exits. A gdb dump from CI (MSYS2 UCRT64, GStreamer 1.28.9, libsrt 1.5.7) shows only the
+  main thread left, in `LdrShutdownProcess -> libsrt.dll exit-time destructor -> libwinpthread ->
+  WaitForMultipleObjects`: `srt_cleanup` waits to join a worker thread that Windows already
+  killed. Workaround: `main()` in [src/main.cpp](src/main.cpp) and the SRT tests
+  ([tests/stream_test_support.h](tests/stream_test_support.h), `installExitWorkaround`) end the
+  process with `TerminateProcess` on Windows, skipping the DLL unload. Find out why GStreamer's
+  `srt` plugin leaves libsrt un-cleaned only after a failed connect (an unbalanced
+  `srt_startup`/`srt_cleanup`, or a socket left connecting when the element is disposed?),
+  fix or report it upstream, then remove both workarounds. The `windows_only` input of the
+  Build workflow plus its "Diagnose SRT tests that hang on exit" step reproduce it quickly.
 - RIST: Windows/macOS builds need librist (it is optional: without it the RIST receiver reports
   that it is unavailable). Check the CI images and bundles; Debian needs `librist-dev` to build.
 - RIST: DTLS (the other Main Profile encryption) is not supported by librist or AirShow; bonding is

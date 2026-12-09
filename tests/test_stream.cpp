@@ -26,6 +26,7 @@ class StreamEnvironment : public ::testing::Environment {
 public:
     void SetUp() override {
         qputenv("AIRSHOW_NULL_AUDIO_SINK", "1");  // no sound card on CI
+        streamtest::installExitWorkaround();
         if (!gst_is_initialized()) gst_init(nullptr, nullptr);
     }
 };
