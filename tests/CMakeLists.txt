@@ -428,3 +428,9 @@ qt_add_resources(test_malformed_input "cast_auth_malformed"
   BASE ${CMAKE_SOURCE_DIR}/resources/cast
   FILES ${CMAKE_SOURCE_DIR}/resources/cast/cast-auth.json)
 gtest_discover_tests(test_malformed_input TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
+
+# `airshow --version` prints the build report without a display and exits
+add_test(NAME airshow_version COMMAND airshow --version)
+set_tests_properties(airshow_version PROPERTIES
+  PASS_REGULAR_EXPRESSION "AirShow [0-9]+\\.[0-9]+.*\\(commit .*SRT: .*RIST: "
+  TIMEOUT 30)

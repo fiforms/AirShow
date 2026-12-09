@@ -1,6 +1,50 @@
 cmake_minimum_required(VERSION 3.28)
 project(AirShow LANGUAGES CXX C)  # C required for UxPlay lib/ C sources
 
+# Version reported by `airshow --version` and printed at startup. Release and CI builds pass it
+# (-DAIRSHOW_VERSION=v1.2.3 or 0.0.0-<sha>; Debian takes it from debian/changelog). Otherwise it
+# comes from `git describe` on v* tags, e.g. 0.2.0+fiforms2-10-gdbf53dc-dirty, and is fixed at
+# configure time. The commit is recorded separately and does not depend on the override.
+set(AIRSHOW_VERSION "" CACHE STRING "Version to report (default: derived from git)")
+set(AIRSHOW_GIT_COMMIT "unknown")
+set(AIRSHOW_VERSION_STRING "")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+  # safe.directory: a container (CI) may build a checkout owned by another user
+  set(_git ${GIT_EXECUTABLE} -c safe.directory=* -C ${CMAKE_CURRENT_SOURCE_DIR})
+  execute_process(COMMAND ${_git} rev-parse --short=9 HEAD
+                  OUTPUT_VARIABLE _sha OUTPUT_STRIP_TRAILING_WHITESPACE
+                  ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _sha)
+    set(AIRSHOW_GIT_COMMIT "${_sha}")
+  endif()
+  execute_process(COMMAND ${_git} describe --tags --match "v[0-9]*" --always
+                  OUTPUT_VARIABLE _describe OUTPUT_STRIP_TRAILING_WHITESPACE
+                  ERROR_QUIET RESULT_VARIABLE _rc)
+  execute_process(COMMAND ${_git} status --porcelain --untracked-files=no
+                  OUTPUT_VARIABLE _status OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(AIRSHOW_VERSION)
+  set(AIRSHOW_VERSION_STRING "${AIRSHOW_VERSION}")
+  string(REGEX REPLACE "^v" "" AIRSHOW_VERSION_STRING "${AIRSHOW_VERSION_STRING}")
+  # CI's untagged builds are 0.0.0-<full sha>; shorten like the Debian package (0.0.0+git<sha8>)
+  if(AIRSHOW_VERSION_STRING MATCHES "^0\\.0\\.0-([0-9a-f]+)$")
+    string(SUBSTRING "${CMAKE_MATCH_1}" 0 8 _short)
+    set(AIRSHOW_VERSION_STRING "0.0.0+git${_short}")
+  endif()
+else()
+  if(_describe MATCHES "^v([0-9].*)$")
+    set(AIRSHOW_VERSION_STRING "${CMAKE_MATCH_1}")
+  else()
+    string(SUBSTRING "${AIRSHOW_GIT_COMMIT}" 0 8 _short)
+    set(AIRSHOW_VERSION_STRING "0.0.0+git${_short}")  # no tags (shallow clone) or no git
+  endif()
+  if(_status)
+    string(APPEND AIRSHOW_VERSION_STRING "-dirty")  # local builds only; CI passes AIRSHOW_VERSION
+  endif()
+endif()
+message(STATUS "AirShow version ${AIRSHOW_VERSION_STRING} (commit ${AIRSHOW_GIT_COMMIT})")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -67,7 +111,9 @@ if(UPNP_FOUND AND UPNP_VERSION VERSION_LESS AIRSHOW_MIN_LIBUPNP AND NOT AIRSHOW_
 endif()
 if(UPNP_FOUND)
   set(AIRSHOW_UPNP_TARGET PkgConfig::UPNP)
+  set(AIRSHOW_UPNP_INFO "system libupnp ${UPNP_VERSION}")
 else()
+  set(AIRSHOW_UPNP_INFO "pupnp (built from source, static)")
   message(STATUS "Building pupnp from source")
   include(FetchContent)
   set(UPNP_BUILD_SHARED OFF CACHE BOOL "" FORCE)
@@ -76,13 +122,15 @@ else()
   set(UPNP_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
   set(UPNP_ENABLE_TESTING_INTEGRATION OFF CACHE BOOL "" FORCE)
   set(UPNP_ENABLE_BACKTRACE OFF CACHE BOOL "" FORCE)
+  set(AIRSHOW_PUPNP_VERSION "22.1.8")  # change together with URL_HASH
   FetchContent_Declare(pupnp
-    URL https://github.com/pupnp/pupnp/archive/refs/tags/release-22.1.8.tar.gz
+    URL https://github.com/pupnp/pupnp/archive/refs/tags/release-${AIRSHOW_PUPNP_VERSION}.tar.gz
     URL_HASH SHA256=abc191bd8f083c9ae73c93d9fa6ba051d54e086430da426c97ff7d989d581fec
     # Static, linked into airshow: keep pupnp's own install rules (headers, .a, .pc)
     # out of our package, where they collide with libupnp-dev.
     EXCLUDE_FROM_ALL)
   FetchContent_MakeAvailable(pupnp)
+  set(AIRSHOW_UPNP_INFO "pupnp ${AIRSHOW_PUPNP_VERSION} (built from source, static)")
   # Consumers of the static lib must not see dllimport declarations on Windows.
   target_compile_definitions(upnp_static INTERFACE UPNP_STATIC_LIB)
   set(AIRSHOW_UPNP_TARGET UPNP::Static)
@@ -182,8 +230,22 @@ target_sources(airplay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/airplay/airshow_d
 target_include_directories(airplay PRIVATE ${UXPLAY_LIB_DIR})
 
 # Main executable
+# Build details for --version, generated so a new commit only recompiles this one file
+set(AIRSHOW_RIST_VERSION "")
+if(RIST_FOUND)
+  set(AIRSHOW_RIST_VERSION "${RIST_VERSION}")
+endif()
+set(AIRSHOW_HAVE_SPDLOG 0)
+set(AIRSHOW_SPDLOG_VERSION "")
+if(spdlog_FOUND)
+  set(AIRSHOW_HAVE_SPDLOG 1)
+  set(AIRSHOW_SPDLOG_VERSION "${spdlog_VERSION}")
+endif()
+configure_file(src/BuildInfo.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.cpp @ONLY)
+
 qt_add_executable(airshow
   src/main.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.cpp
   src/pipeline/MediaPipeline.cpp
   src/ui/ReceiverWindow.cpp
   src/ui/AudioBridge.cpp

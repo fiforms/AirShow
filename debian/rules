@@ -9,8 +9,11 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 # which is unreliable in build chroots; CI runs them on every push instead.
 # debhelper passes -DFETCHCONTENT_FULLY_DISCONNECTED=ON, but trixie's libupnp (1.14)
 # is below AIRSHOW_MIN_LIBUPNP, so CMake must fetch the hash-pinned pupnp source.
+# airshow --version reports the package version (CI sets it with dch)
+DEB_VERSION := $(shell dpkg-parsechangelog -SVersion)
+
 override_dh_auto_configure:
-	dh_auto_configure -- -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
+	dh_auto_configure -- -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=OFF -DAIRSHOW_VERSION=$(DEB_VERSION)
 
 override_dh_auto_test:
 

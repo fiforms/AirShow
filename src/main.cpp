@@ -10,6 +10,7 @@
 #include <QTextStream>
 #include <optional>
 #include <gst/gst.h>
+#include "BuildInfo.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ReceiverWindow.h"
 #include "ui/ConnectionBridge.h"
@@ -225,6 +226,17 @@ static void notifySystemdReady() {
 #endif
 
 static int runAirShow(int argc, char* argv[]) {
+    // --version: print what this binary is and exit, before a display is needed
+    // (works over SSH). GStreamer is initialised only to report its version and plugins.
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0) {
+            useBundledGStreamer();
+            gst_init(nullptr, nullptr);
+            std::fputs(qPrintable(airshow::buildReport()), stdout);
+            return 0;
+        }
+    }
+
     // --list-remembered / --forget-remembered: settings only, so they run
     // before GStreamer or a display is needed (works over SSH)
     {
@@ -234,6 +246,7 @@ static int runAirShow(int argc, char* argv[]) {
             QCoreApplication::setOrganizationName("AirShow");
             QCoreApplication::setApplicationName("AirShow");
             QCoreApplication app(argc, argv);
+            std::fprintf(stderr, "%s\n", qPrintable(airshow::versionBanner()));
             std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
             airshow::AppSettings settings;
             QTextStream out(stdout);
@@ -255,7 +268,8 @@ static int runAirShow(int argc, char* argv[]) {
     // rules and kiosk scripts match AirShow's window.
     QGuiApplication::setDesktopFileName(QStringLiteral("airshow"));
 
-    // Before parsing, so --help shows it too
+    // Before parsing, so --help shows them too
+    std::fprintf(stderr, "%s\n", qPrintable(airshow::versionBanner()));
     std::fprintf(stderr, "Using config from %s\n", qPrintable(airshow::configLocation()));
     airshow::ensureConfigHeader();  // --help doesn't reach the event loop
 
@@ -325,6 +339,10 @@ static int runAirShow(int argc, char* argv[]) {
         QStringLiteral("prompt|known-only"));
     parser.addOption(approvalOption);
     // Handled at the top of main(); listed here for --help
+    parser.addOption(QCommandLineOption(
+        QStringList{QStringLiteral("version")},
+        QStringLiteral("Print the version and build details (which optional features, such as "
+                       "RIST, this binary has), then exit.")));
     parser.addOption(QCommandLineOption(
         QStringList{QStringLiteral("list-remembered")},
         QStringLiteral("List the devices remembered after approval (admitted without the "

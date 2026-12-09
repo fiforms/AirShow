@@ -64,7 +64,7 @@ jobs:
           cache: true
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAIRSHOW_VERSION="$VERSION"
 
       - name: Build
         run: cmake --build build
@@ -121,7 +121,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIRSHOW_VERSION="$VERSION"
           cmake --build build --target airshow
 
       - name: Package
@@ -199,6 +199,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           apt-get install -y -qq ./dist/airshow_*.deb
+          airshow --version
           timeout 15 airshow --no-beacon > smoke.log 2>&1 || true
           cat smoke.log
           grep -q "CastHandler: listening on port 8009" smoke.log
@@ -226,7 +227,7 @@ jobs:
         run: brew install ninja pkgconf qt gstreamer protobuf googletest libplist libupnp spdlog
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix)"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIRSHOW_VERSION="$VERSION" -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix)"
 
       - name: Build
         run: cmake --build build
@@ -270,7 +271,7 @@ jobs:
 
       - name: Configure
         # MSYS2 has no libupnp package; CMake builds pupnp from source.
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIRSHOW_VERSION="$VERSION"
 
       - name: Build
         # -k 0: report every compile error in one run
