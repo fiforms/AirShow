@@ -14,12 +14,17 @@
 #include <string>
 #include <vector>
 #include <QImage>
+#include "YuvFrame.h"
 
 namespace airshow {
 
 // Hardware-decode watchdog for one live pipeline with a fixed decoder (AirPlay /
 // AirShow appsrc, Miracast): when VA-API decoding fails, the decoder and video tail
 // are swapped for software ones and the stream carries on. See MediaPipeline.cpp.
+// True when AIRSHOW_V4L2_DECODE=1 asks for V4L2 hardware H.264 decoding (Raspberry Pi 4)
+// in the pipelines that can feed its I420 output straight to the renderer.
+bool v4l2HardwareDecodeEnabled();
+
 struct HwFallback {
     // Set by the pipeline's init
     const char* label = "";
@@ -30,6 +35,7 @@ struct HwFallback {
     const char* sink = "";
     std::vector<std::string> cycle;  // restarted around the swap, upstream first
     bool wholePipeline = false;      // restart the whole pipeline instead (Miracast)
+    bool yuv = false;                // the sink takes I420: the software tail leaves it as is
     GstElement* pipeline = nullptr;  // not owned
 
     std::atomic<bool>     gpu{false};     // this session decodes on the GPU
@@ -98,6 +104,13 @@ public:
     // is ready. The QImage is RGBA format. Must be set before initAppsrcPipeline().
     using VideoFrameCallback = std::function<void(QImage)>;
     void setVideoFrameCallback(VideoFrameCallback cb);
+
+    // Optional second sink for planar I420 frames, so the GPU does the YUV→RGB
+    // conversion. Pipelines that can hand over I420 (SRT/RIST streams) offer it to
+    // their appsink next to RGBA when this is set before they are built; all
+    // others, and a pipeline built without it, still deliver RGBA QImages.
+    using YuvFrameCallback = std::function<void(YuvFramePtr)>;
+    void setYuvFrameCallback(YuvFrameCallback cb);
 
     // Promise that setVideoFrameCallback() will be called once the window is up.
     // Pipelines built before then (a stream listener starts at launch, the window's
@@ -339,13 +352,17 @@ private:
     // no callback is registered (headless tests). Callers put videoconvert in front.
     // realtime: mirroring streams show frames as soon as they decode (no clock sync,
     // no preroll); false for file/URI playback, which must play at its own pace.
-    GstElement* createVideoSink(const char* name, bool realtime);
+    // acceptYuv: also accept I420 (needs a YuvFrameCallback; the caller's tail must
+    // then produce I420 or RGBA).
+    GstElement* createVideoSink(const char* name, bool realtime, bool acceptYuv = false);
 
     VideoFrameCallback m_videoFrameCallback;
+    YuvFrameCallback   m_yuvFrameCallback;
     bool               m_videoOutputExpected = false;
     // The callback is set from the GUI thread and read on streaming threads
     mutable std::mutex m_videoCallbackMutex;
     VideoFrameCallback videoFrameCallback() const;
+    YuvFrameCallback   yuvFrameCallback() const;
 };
 
 } // namespace airshow

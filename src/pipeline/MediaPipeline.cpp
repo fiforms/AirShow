@@ -79,8 +79,8 @@ std::atomic<int>  g_maxVideoHeight{1080};   // 0 = no limit
 std::atomic<bool> g_hardwareAcceleration{true};
 
 // EXPERIMENT: let decodebin use a V4L2 hardware H.264 decoder (Raspberry Pi) in the
-// SRT/RIST stream pipeline, with v4l2convert doing the RGBA conversion and the
-// downscale on the ISP instead of the CPU. Off unless AIRSHOW_V4L2_DECODE=1.
+// SRT/RIST stream pipeline. Its I420 output goes to the renderer as is (the GPU does
+// the YUV→RGB conversion), no CPU or ISP conversion. Off unless AIRSHOW_V4L2_DECODE=1.
 bool v4l2DecodeEnabled() {
     static const bool on = [] {
         const char* v = std::getenv("AIRSHOW_V4L2_DECODE");
@@ -88,6 +88,9 @@ bool v4l2DecodeEnabled() {
     }();
     return on;
 }
+}  // namespace
+bool v4l2HardwareDecodeEnabled() { return v4l2DecodeEnabled(); }
+namespace {
 
 // H.264 decoder for live mirroring: VA-API hardware decode (Intel/AMD GPUs;
 // vaapiFactory is the element the caller prefers), else software.
@@ -98,16 +101,24 @@ bool v4l2DecodeEnabled() {
 // v4l2h264dec ! v4l2convert ! RGBA + a pixel copy = 3.5 fps, v4l2h264dec !
 // videoconvert = 13.5 fps, avdec_h264 ! videoconvert (4 threads) = 29 fps.
 // Using them needs a zero-copy (DMABuf -> EGL) display path.
+//
+// Exception: with AIRSHOW_V4L2_DECODE=1, a pipeline whose sink takes I420 (Miracast)
+// passes allowV4l2 and gets v4l2h264dec, whose planar output goes to the renderer
+// unconverted (see makeVideoTail's yuv). *v4l2 reports that it was chosen.
 GstElement* makeH264Decoder(const char* vaapiFactory, const char* name, const char* context,
-                            bool* gpuDecode = nullptr) {
+                            bool* gpuDecode = nullptr, bool allowV4l2 = false,
+                            bool* v4l2 = nullptr) {
     // vah264dec is the current VA-API decoder (gst-plugins-bad "va"); the
     // caller's legacy gst-vaapi element is the second choice.
     const bool hw = g_hardwareAcceleration.load();
-    for (const char* factory : {"vah264dec", vaapiFactory, "avdec_h264"}) {
-        if (!hw && std::strcmp(factory, "avdec_h264") != 0) continue;
+    const bool tryV4l2 = allowV4l2 && hw && v4l2DecodeEnabled();
+    for (const char* factory : {"vah264dec", vaapiFactory, "v4l2h264dec", "avdec_h264"}) {
+        const bool isV4l2 = std::strcmp(factory, "v4l2h264dec") == 0;
+        if (isV4l2 ? !tryV4l2 : (!hw && std::strcmp(factory, "avdec_h264") != 0)) continue;
         if (GstElement* e = gst_element_factory_make(factory, name)) {
             g_message("%s — H.264 decoder: %s", context, factory);
-            if (gpuDecode) *gpuDecode = (std::strcmp(factory, "avdec_h264") != 0);
+            if (v4l2) *v4l2 = isV4l2;
+            if (gpuDecode) *gpuDecode = (std::strcmp(factory, "avdec_h264") != 0) && !isV4l2;
             return e;
         }
     }
@@ -140,6 +151,7 @@ struct VideoTailState {
     int  inW = 0, inH = 0;
     bool swap = false;       // rotation by 90/270 degrees
     bool autoRotate = false;
+    const char* format = "RGBA";   // or "I420": the tail's output, see makeVideoTail
 
     void update() {
         if (!caps || inW <= 0 || inH <= 0) return;
@@ -153,7 +165,7 @@ struct VideoTailState {
                 h = std::max(2, static_cast<int>(h * k + 0.5) & ~1);
             }
         }
-        const std::string str = "video/x-raw,format=RGBA,width=" + std::to_string(w) +
+        const std::string str = std::string("video/x-raw,format=") + format + ",width=" + std::to_string(w) +
                                 ",height=" + std::to_string(h);
         GstCaps* c = gst_caps_from_string(str.c_str());
         g_object_set(caps, "caps", c, nullptr);
@@ -190,7 +202,10 @@ GstPadProbeReturn videoTailProbe(GstPad*, GstPadProbeInfo* info, gpointer data) 
 
 // gpu: use vapostproc when available (and hardware acceleration is not disabled).
 // autoRotate: follow the stream's rotation tag (file playback). Never returns null.
-GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool v4l2 = false) {
+// yuv: the sink takes I420, so without a GPU chain the tail leaves the colour
+// conversion to the renderer: it only converts what is not already I420 (a no-op
+// for avdec_h264 and v4l2h264dec) and still applies the size cap.
+GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool yuv = false) {
     GstElement* bin = gst_bin_new(name);
     std::vector<GstElement*> chain;
     if (gpu && g_hardwareAcceleration.load()) {
@@ -199,10 +214,7 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool v4l2
             chain.push_back(post);
         }
     }
-    if (chain.empty() && v4l2 && !autoRotate) {
-        if (GstElement* conv = gst_element_factory_make("v4l2convert", nullptr)) chain.push_back(conv);
-        else g_warning("MediaPipeline: v4l2convert missing, using the CPU video tail");
-    }
+    const bool i420 = chain.empty() && yuv && !autoRotate;
     if (chain.empty()) {
         if (autoRotate) {
             if (GstElement* flip = gst_element_factory_make("videoflip", nullptr)) {
@@ -222,7 +234,8 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool v4l2
     st->caps = caps;
     st->maxHeight = g_maxVideoHeight.load();
     st->autoRotate = autoRotate;
-    GstCaps* c = gst_caps_from_string("video/x-raw,format=RGBA");
+    if (i420) st->format = "I420";
+    GstCaps* c = gst_caps_from_string(i420 ? "video/x-raw,format=I420" : "video/x-raw,format=RGBA");
     g_object_set(caps, "caps", c, nullptr);
     gst_caps_unref(c);
     chain.push_back(caps);
@@ -242,14 +255,14 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool v4l2
 // Called when decodebin exposes its video pad: build the tail that matches the
 // decoder it chose and put it between the pre-linked queue and the video sink.
 void insertVideoTail(GstElement* decodebin, GstElement* queue, GstElement* sink,
-                     const char* name, bool gpu, bool autoRotate, bool v4l2 = false) {
+                     const char* name, bool gpu, bool autoRotate, bool yuv = false) {
     GstObject* pipe = gst_element_get_parent(decodebin);
     if (!pipe) return;
     GstPad* qsrc = gst_element_get_static_pad(queue, "src");
     const bool done = qsrc && gst_pad_is_linked(qsrc);
     if (qsrc) gst_object_unref(qsrc);
     if (!done) {
-        GstElement* tail = makeVideoTail(name, gpu, autoRotate, v4l2);
+        GstElement* tail = makeVideoTail(name, gpu, autoRotate, yuv);
         gst_bin_add(GST_BIN(pipe), tail);
         if (!gst_element_link_many(queue, tail, sink, nullptr))
             g_warning("MediaPipeline: could not link the video tail");
@@ -265,8 +278,34 @@ void insertVideoTail(GstElement* decodebin, GstElement* queue, GstElement* sink,
 // What decodebin chose, so the video tail can match the decoder's output.
 struct DecoderChoice {
     std::atomic<bool> vaDecoder{false};   // frames arrive as VA surfaces
-    std::atomic<bool> v4l2Decoder{false}; // frames arrive as V4L2 DMA buffers
 };
+
+// decodebin "autoplug-query" handler for the V4L2 mode: answer the caps queries of a
+// v4l2 decoder's src pad as "system memory only". Left to itself, v4l2h264dec offers
+// DMABuf/DMA_DRM frames first and decodebin settles on that before the video tail
+// exists; the tail and appsink take I420 in plain memory. Everything else: not handled.
+gboolean systemMemoryOnly(GstElement*, GstPad*, GstElement* element, GstQuery* query, gpointer) {
+    GstElementFactory* f = element ? gst_element_get_factory(element) : nullptr;
+    if (!f || !g_str_has_prefix(GST_OBJECT_NAME(f), "v4l2")) return FALSE;
+    const GstQueryType type = GST_QUERY_TYPE(query);
+    if (type != GST_QUERY_CAPS && type != GST_QUERY_ACCEPT_CAPS) return FALSE;
+    GstCaps* sysmem = gst_caps_from_string("video/x-raw");
+    if (type == GST_QUERY_CAPS) {
+        GstCaps* filter = nullptr;
+        gst_query_parse_caps(query, &filter);
+        GstCaps* res = filter ? gst_caps_intersect_full(filter, sysmem, GST_CAPS_INTERSECT_FIRST)
+                              : gst_caps_ref(sysmem);
+        gst_query_set_caps_result(query, res);
+        gst_caps_unref(res);
+    } else {
+        GstCaps* c = nullptr;
+        gst_query_parse_accept_caps(query, &c);
+        // Plain video/x-raw has no memory feature, so a DMABuf-featured caps doesn't match.
+        gst_query_set_accept_caps_result(query, c && gst_caps_is_subset(c, sysmem));
+    }
+    gst_caps_unref(sysmem);
+    return TRUE;
+}
 
 guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* factory,
                            gpointer data) {
@@ -275,7 +314,6 @@ guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* fa
     const gchar* klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
     const bool isVideoDecoder = klass && strstr(klass, "Decoder") && strstr(klass, "Video");
     if (name && isVideoDecoder && data && g_str_has_prefix(name, "v4l2") && v4l2DecodeEnabled()) {
-        static_cast<DecoderChoice*>(data)->v4l2Decoder = true;
         g_message("MediaPipeline: trying V4L2 hardware decoder %s", name);
         return kAutoplugTry;
     }
@@ -330,7 +368,7 @@ void runSoftwareFallback(HwFallback& hw) {
         }
     }
     GstElement* dec  = gst_element_factory_make("avdec_h264", hw.decoder);
-    GstElement* tail = makeVideoTail(hw.tail, /*gpu=*/false, /*autoRotate=*/false);
+    GstElement* tail = makeVideoTail(hw.tail, /*gpu=*/false, /*autoRotate=*/false, hw.yuv);
     GstElement* parse = get(hw.parse);
     GstElement* dq    = get(hw.decodeQueue);
     GstElement* sink  = get(hw.sink);
@@ -698,6 +736,18 @@ void MediaPipeline::setVideoFrameCallback(VideoFrameCallback cb)
     m_videoFrameCallback = std::move(cb);
 }
 
+void MediaPipeline::setYuvFrameCallback(YuvFrameCallback cb)
+{
+    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
+    m_yuvFrameCallback = std::move(cb);
+}
+
+MediaPipeline::YuvFrameCallback MediaPipeline::yuvFrameCallback() const
+{
+    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
+    return m_yuvFrameCallback;
+}
+
 void MediaPipeline::expectVideoOutput()
 {
     std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
@@ -731,18 +781,51 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
     if (caps && gst_video_info_from_caps(&info, caps)) {
         GstVideoFrame vframe;
         if (gst_video_frame_map(&vframe, &info, buf, GST_MAP_READ)) {
-            const int    w      = GST_VIDEO_FRAME_WIDTH(&vframe);
-            const int    h      = GST_VIDEO_FRAME_HEIGHT(&vframe);
-            const int    stride = GST_VIDEO_FRAME_PLANE_STRIDE(&vframe, 0);
-            const uchar* data   = static_cast<const uchar*>(
-                                    GST_VIDEO_FRAME_PLANE_DATA(&vframe, 0));
+            const int w = GST_VIDEO_FRAME_WIDTH(&vframe);
+            const int h = GST_VIDEO_FRAME_HEIGHT(&vframe);
 
-            // RGBA in GStreamer memory maps directly to QImage::Format_RGBA8888.
-            QImage frame(data, w, h, stride, QImage::Format_RGBA8888);
-            QImage copy = frame.copy();  // Deep copy before unmapping GstBuffer.
+            if (GST_VIDEO_FRAME_FORMAT(&vframe) == GST_VIDEO_FORMAT_I420) {
+                // Planar YUV: copy the three planes (3 bytes per 2 pixels, against 4 for
+                // RGBA) and let the GPU convert. Copy, because the decoder's buffers
+                // are a small fixed pool that must go straight back.
+                const YuvFrameCallback yuvCallback = self->yuvFrameCallback();
+                if (yuvCallback) {
+                    auto yuv = std::make_shared<YuvFrame>();
+                    yuv->width  = w;
+                    yuv->height = h;
+                    QImage* planes[3] = {&yuv->y, &yuv->u, &yuv->v};
+                    for (int p = 0; p < 3; ++p) {
+                        const int pw = GST_VIDEO_FRAME_COMP_WIDTH(&vframe, p);
+                        const int ph = GST_VIDEO_FRAME_COMP_HEIGHT(&vframe, p);
+                        *planes[p] = YuvFrame::allocPlane(pw, ph);
+                        YuvFrame::copyPlane(*planes[p],
+                            static_cast<const uchar*>(GST_VIDEO_FRAME_COMP_DATA(&vframe, p)),
+                            GST_VIDEO_FRAME_COMP_STRIDE(&vframe, p), pw, ph);
+                    }
+                    const GstVideoColorimetry& cm = GST_VIDEO_INFO_COLORIMETRY(&info);
+                    yuv->fullRange = cm.range == GST_VIDEO_COLOR_RANGE_0_255;
+                    yuv->bt709 = cm.matrix == GST_VIDEO_COLOR_MATRIX_BT709 ||
+                                 cm.matrix == GST_VIDEO_COLOR_MATRIX_BT2020 ||
+                                 (cm.matrix == GST_VIDEO_COLOR_MATRIX_UNKNOWN && h >= 720);
+                    gst_video_frame_unmap(&vframe);
+                    yuvCallback(std::move(yuv));
+                } else {
+                    gst_video_frame_unmap(&vframe);
+                    gst_sample_unref(sample);
+                    return GST_FLOW_OK;
+                }
+            } else {
+                const int    stride = GST_VIDEO_FRAME_PLANE_STRIDE(&vframe, 0);
+                const uchar* data   = static_cast<const uchar*>(
+                                        GST_VIDEO_FRAME_PLANE_DATA(&vframe, 0));
 
-            gst_video_frame_unmap(&vframe);
-            frameCallback(std::move(copy));
+                // RGBA in GStreamer memory maps directly to QImage::Format_RGBA8888.
+                QImage frame(data, w, h, stride, QImage::Format_RGBA8888);
+                QImage copy = frame.copy();  // Deep copy before unmapping GstBuffer.
+
+                gst_video_frame_unmap(&vframe);
+                frameCallback(std::move(copy));
+            }
 
             // Diagnostics: frame size and the rate frames actually reach the screen.
             static std::atomic<int>     shown{0};
@@ -754,7 +837,8 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
             } else {
                 ++shown;
                 if (now - start >= 5 * G_USEC_PER_SEC) {
-                    g_message("Video: %dx%d, %.1f fps shown", w, h,
+                    g_message("Video: %dx%d %s, %.1f fps shown", w, h,
+                              gst_video_format_to_string(GST_VIDEO_INFO_FORMAT(&info)),
                               shown * double(G_USEC_PER_SEC) / double(now - start));
                     since = now; shown = 0;
                 }
@@ -766,12 +850,14 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
     return GST_FLOW_OK;
 }
 
-GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime)
+GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool acceptYuv)
 {
     bool haveOutput;
     {
         std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
         haveOutput = m_videoFrameCallback || m_videoOutputExpected;
+        // The window (and its callbacks) may come up after this pipeline is built.
+        acceptYuv = acceptYuv && (m_yuvFrameCallback || m_videoOutputExpected);
     }
     if (!haveOutput) {
         // Headless (tests): same timing behaviour as the appsink below
@@ -786,7 +872,9 @@ GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime)
     if (!sink) return nullptr;
 
     // Drop old frames when Qt is slow; RGBA maps directly onto QImage::Format_RGBA8888.
-    GstCaps* caps = gst_caps_from_string("video/x-raw,format=RGBA");
+    GstCaps* caps = gst_caps_from_string(acceptYuv
+        ? "video/x-raw,format=I420; video/x-raw,format=RGBA"
+        : "video/x-raw,format=RGBA");
     g_object_set(sink,
         "max-buffers", 2,
         "drop",        TRUE,
@@ -1570,6 +1658,7 @@ struct DecodebinLink {
     GstElement* target;
     GstElement* tailSink = nullptr;        // video: build the tail ahead of this sink
     DecoderChoice* choice = nullptr;
+    bool yuv = false;                      // video: the sink takes I420 (see makeVideoTail)
 
     static void onPadAdded(GstElement* decodebin, GstPad* pad, gpointer data) {
         auto* self = static_cast<DecodebinLink*>(data);
@@ -1583,7 +1672,7 @@ struct DecodebinLink {
         if (self->tailSink)
             insertVideoTail(decodebin, self->target, self->tailSink, "str-videotail",
                             self->choice && self->choice->vaDecoder, /*autoRotate=*/false,
-                            self->choice && self->choice->v4l2Decoder);
+                            self->yuv);
 
         GstPad* sinkPad = gst_element_get_static_pad(self->target, "sink");
         if (sinkPad && !GST_PAD_IS_LINKED(sinkPad) &&
@@ -1769,9 +1858,10 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     GstElement* h264parse   = gst_element_factory_make("h264parse",    "mir-h264parse");
 
     // Hardware decoder: VA-API, else avdec_h264 (same as AirPlay D-12)
-    bool gpuDecode = false;
+    bool gpuDecode = false, v4l2Decode = false;
     GstElement* videoDecode = makeH264Decoder("vaapidecodebin", "mir-videodecode",
-                                              "MediaPipeline::initMiracastPipeline", &gpuDecode);
+                                              "MediaPipeline::initMiracastPipeline", &gpuDecode,
+                                              /*allowV4l2=*/true, &v4l2Decode);
 
     // Decoded frames waiting for RGBA conversion: keep only the newest two. If
     // conversion can't keep up (1080p on a Raspberry Pi), frames are skipped
@@ -1790,12 +1880,12 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     GstElement* videoConvert = gst_element_factory_make("videoconvert", "mir-videoconvert");
     if (videoConvert) {
         gst_object_unref(videoConvert);
-        videoConvert = makeVideoTail("mir-videotail", gpuDecode, /*autoRotate=*/false);
+        videoConvert = makeVideoTail("mir-videotail", gpuDecode, /*autoRotate=*/false, /*yuv=*/true);
     }
 
     // Screen mirroring: show frames as soon as they decode (same as AirPlay/Cast).
     // Clock-synced presentation drops or stalls frames from this live source.
-    GstElement* videoSink  = createVideoSink("mir-videosink", /*realtime=*/true);
+    GstElement* videoSink  = createVideoSink("mir-videosink", /*realtime=*/true, /*acceptYuv=*/true);
 
     // Audio branch (pre-created, linked in pad-added)
     GstElement* audioQueue    = gst_element_factory_make("queue",        "mir-audioqueue");
@@ -1983,7 +2073,8 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     m_miracastHw.sink = "mir-videosink";
     m_miracastHw.cycle.clear();
     m_miracastHw.wholePipeline = true;   // tsdemux fails for good on not-negotiated
-    resetHwFallback(m_miracastHw, m_miracastPipeline, gpuDecode);
+    m_miracastHw.yuv = true;             // the software tail hands I420 to the renderer too
+    resetHwFallback(m_miracastHw, m_miracastPipeline, gpuDecode || v4l2Decode);
     watchHardwareDecode(m_miracastHw);
 
     // Count decoded video frames reaching the sink (drives IDR requests in
@@ -2179,7 +2270,7 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     GstElement* decodebin     = gst_element_factory_make("decodebin",    "str-decodebin");
     GstElement* decodeQueue   = gst_element_factory_make("queue",        "str-decodequeue");
     GstElement* videoConvert  = gst_element_factory_make("videoconvert", "str-videoconvert");
-    GstElement* videoSink     = createVideoSink("str-videosink", /*realtime=*/true);
+    GstElement* videoSink     = createVideoSink("str-videosink", /*realtime=*/true, /*acceptYuv=*/true);
     GstElement* audioQueue    = gst_element_factory_make("queue",        "str-audioqueue");
     GstElement* audioConvert  = gst_element_factory_make("audioconvert", "str-audioconvert");
     GstElement* audioResample = gst_element_factory_make("audioresample","str-audioresample");
@@ -2266,12 +2357,14 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
     // decodebin picks the decoders (hardware where available) and adds one pad per
     // elementary stream; route video and audio into the pre-linked branches.
     g_object_set(decodebin, "async-handling", FALSE, nullptr);
+    if (v4l2DecodeEnabled())
+        g_signal_connect(decodebin, "autoplug-query", G_CALLBACK(systemMemoryOnly), nullptr);
     auto* streamChoice = new DecoderChoice;
     g_object_set_data_full(G_OBJECT(decodebin), "airshow-decoder-choice", streamChoice,
                            [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
     g_signal_connect(decodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), streamChoice);
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
-                          new DecodebinLink{"video/", decodeQueue, videoSink, streamChoice},
+                          new DecodebinLink{"video/", decodeQueue, videoSink, streamChoice, /*yuv=*/true},
                           DecodebinLink::free, GConnectFlags(0));
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
                           new DecodebinLink{"audio/", audioQueue}, DecodebinLink::free,

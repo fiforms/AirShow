@@ -231,8 +231,11 @@ your own script, which can read `AIRSHOW_SESSION`, `AIRSHOW_DEVICE` and
 ## Raspberry Pi notes
 
 - AirShow decodes H.264 on the CPU (`avdec_h264`). The Raspberry Pi 5 has no
-  H.264 hardware decoder, and the Pi 4's (V4L2) is slower here, because every
-  frame is copied to the screen on the CPU. A Pi 4 can't keep up with 1080p
+  H.264 hardware decoder, and the Pi 4's (V4L2) is slower for Miracast, because
+  every frame is converted to RGBA on the CPU. (SRT/RIST streams skip that
+  conversion: their frames go to the GPU as I420, and
+  `AIRSHOW_V4L2_DECODE=1` makes them use the Pi 4's hardware decoder, which
+  holds 1080p30 at well under one core.) A Pi 4 can't keep up with 1080p
   Miracast, so on ARM boards AirShow offers Miracast senders at most 720p
   (`maxResolution` under `[miracast]` in the settings file changes it).
 - Miracast discovery from Windows (Win+K) uses `wpa_supplicant`'s Wi-Fi

@@ -17,6 +17,7 @@ ReceiverWindow::ReceiverWindow(MediaPipeline& pipeline, AppSettings& settings)
 
 ReceiverWindow::~ReceiverWindow() {
     m_pipeline.setVideoFrameCallback(nullptr);
+    m_pipeline.setYuvFrameCallback(nullptr);
     m_pipeline.setQmlVideoItem(nullptr);
     // Setting the pipelines to NULL waits for their streaming threads to finish
     m_pipeline.stop();
@@ -75,6 +76,9 @@ bool ReceiverWindow::load() {
             // is thread-safe (mutex + QueuedConnection invokeMethod).
             m_pipeline.setVideoFrameCallback([videoItem](QImage frame) {
                 videoItem->pushFrame(frame);
+            });
+            m_pipeline.setYuvFrameCallback([videoItem](YuvFramePtr frame) {
+                videoItem->pushFrame(std::move(frame));
             });
 
             // Phase 4: build the appsrc pipeline. No GL context dependency — appsink

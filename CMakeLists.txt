@@ -303,6 +303,14 @@ qt_add_qml_module(airshow
     qml/ApprovalDialog.qml
 )
 
+# Pre-baked shaders for VideoFrameSink's I420 path (regenerate with
+# resources/shaders/bake.sh): committed so the build needs no Qt Shader Tools.
+qt_add_resources(airshow "yuv_shaders"
+  PREFIX "/airshow/shaders"
+  BASE resources/shaders
+  FILES resources/shaders/yuv.vert.qsb resources/shaders/yuv.frag.qsb
+)
+
 # Cast device-auth credentials: third-party data, not AirShow code (see
 # resources/cast/NOTICE). Built in as a fallback; CastCredentials.cpp prefers a
 # file on disk so the signature table can be replaced without a rebuild.

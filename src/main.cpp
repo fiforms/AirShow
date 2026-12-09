@@ -152,8 +152,11 @@ static void checkRequiredPlugins() {
 
     // Non-fatal: hardware H.264 decode (vah264dec from the "va" plugin, or the older
     // gst-vaapi vaapidecodebin); avdec_h264 is the software fallback
+    // (or v4l2h264dec with AIRSHOW_V4L2_DECODE=1)
     if (!gst_registry_check_feature_version(gst_registry_get(), "vah264dec", 1, 20, 0) &&
-        !gst_registry_check_feature_version(gst_registry_get(), "vaapidecodebin", 1, 20, 0)) {
+        !gst_registry_check_feature_version(gst_registry_get(), "vaapidecodebin", 1, 20, 0) &&
+        !(airshow::v4l2HardwareDecodeEnabled() &&
+          gst_registry_check_feature_version(gst_registry_get(), "v4l2h264dec", 1, 20, 0))) {
         qWarning("No hardware H.264 decoder (vah264dec / vaapidecodebin) found — Miracast will use avdec_h264 software decode");
     }
 
@@ -665,7 +668,11 @@ static int runAirShow(int argc, char* argv[]) {
                 limit720 = !(gst_registry_check_feature_version(
                                  gst_registry_get(), "vah264dec", 1, 20, 0) ||
                              gst_registry_check_feature_version(
-                                 gst_registry_get(), "vaapidecodebin", 1, 20, 0));
+                                 gst_registry_get(), "vaapidecodebin", 1, 20, 0) ||
+                             // AIRSHOW_V4L2_DECODE=1: the Pi 4's decoder, I420 to the GPU
+                             (airshow::v4l2HardwareDecodeEnabled() &&
+                              gst_registry_check_feature_version(
+                                  gst_registry_get(), "v4l2h264dec", 1, 20, 0)));
 #endif
             } else if (maxRes != QLatin1String("720") && maxRes != QLatin1String("1080")) {
                 qWarning("Unknown miracast/maxResolution '%s' — using 1080",
@@ -772,6 +779,7 @@ static int runAirShow(int argc, char* argv[]) {
     protocolManager.stopAll();
     // No pipeline may deliver frames once the window's video item is gone
     pipeline.setVideoFrameCallback(nullptr);
+    pipeline.setYuvFrameCallback(nullptr);
     pipeline.stop();
     discovery.stop();
     upnpAdvertiser.stop();

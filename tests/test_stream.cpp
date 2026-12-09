@@ -103,6 +103,31 @@ TEST(StreamReceiveTest, ListenerShowsUnencryptedStream) {
     ASSERT_TRUE(waitFor([&] { return p.streamFramesDecoded() > 10; })) << "stream stalled";
 }
 
+// With a YuvFrameCallback the sink takes I420 as decoded: the frames arrive as packed
+// planes (the GPU does the colour conversion) and none go through the RGBA callback.
+TEST(StreamReceiveTest, DeliversI420ToTheYuvCallback) {
+    NEED_ENCODER_PLUGINS();
+    const int port = freePort();
+    MediaPipeline p;
+    std::atomic<int> yuvFrames{0}, rgbaFrames{0}, badFrames{0};
+    p.setVideoFrameCallback([&](QImage) { ++rgbaFrames; });
+    p.setYuvFrameCallback([&](airshow::YuvFramePtr f) {
+        const bool ok = f && !f->isNull() &&
+            f->y.width() == (f->width + 3) / 4 && f->y.height() == f->height &&
+            f->u.width() == ((f->width + 1) / 2 + 3) / 4 && f->u.height() == (f->height + 1) / 2 &&
+            f->v.size() == f->u.size();
+        if (!ok) ++badFrames;
+        ++yuvFrames;
+    });
+    ASSERT_TRUE(p.initStreamPipeline(listenerConfig(port)));
+    ASSERT_TRUE(p.playStream());
+    SrtSender sender(Mode::Listener, port);
+    sender.start();
+    ASSERT_TRUE(waitFor([&] { return yuvFrames > 5; })) << "no I420 frames delivered";
+    EXPECT_EQ(badFrames.load(), 0);
+    EXPECT_EQ(rgbaFrames.load(), 0);
+}
+
 TEST(StreamReceiveTest, ListenerPlaysVideoAndAudio) {
     NEED_ENCODER_PLUGINS();
     if (!haveElements({"avenc_aac", "aacparse"})) GTEST_SKIP() << "no AAC encoder";
