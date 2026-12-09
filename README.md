@@ -6,6 +6,26 @@ A free, open-source, cross-platform screen mirroring receiver. Turn any computer
 
 **Think AirServer, but free.**
 
+## About this fork
+
+This is [fiforms/AirShow](https://github.com/fiforms/AirShow), a fork of [zitlem/AirShow](https://github.com/zitlem/AirShow) built on upstream v0.2.0 (including the fixes already merged there). What it adds: Builds from this fork have versions like `0.2.0+fiforms2`; run `airshow --version` to see exactly which build you have and which optional features (such as RIST) it includes.
+
+**New receivers**
+- **SRT and RIST streams**: receive from OBS, ffmpeg, vMix or hardware encoders, as listener or caller, with passphrase / pre-shared-key encryption and RIST multicast. Off until configured; see [docs/streams.md](docs/streams.md). RIST needs librist at build time (optional).
+- **Android over Wi-Fi Direct** for Miracast (Samsung Smart View / DeX and other sources), on Linux receivers.
+
+**More control**
+- **A documented config file** ([docs/configuration.md](docs/configuration.md)), with the settings location printed at startup.
+- **Choose which protocols run**: `--policy open|closed`, `--enable`, `--disable`, or the `[protocols]` settings.
+- **Video**: a size cap (`--max-resolution`), hardware decoding with automatic software fallback, a switch to turn acceleration off (`--no-hw-accel`), and correct handling of rotated phone video.
+- **When a second stream starts**: `--when-busy replace|reject`, one decision for every protocol.
+- **Remembered devices** (`--approval`, `--list-remembered`, `--forget-remembered`) and kiosk options (`--quit-keys`, `--on-session-start` / `--on-session-end` hooks, systemd notification).
+
+**Packaging and quality**
+- **Debian 13 / Raspberry Pi OS packages** (arm64 and amd64) and an AppImage, built and smoke-tested in CI on every platform.
+- A **security review** of everything that parses network input, with the fixes and malformed-input tests ([docs/security-review.md](docs/security-review.md)).
+- DLNA playback and approval fixes.
+
 ## Supported Protocols
 
 | Protocol | Source Devices | Status |
@@ -44,7 +64,7 @@ Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow u
 
 ### Configuration
 
-AirShow has no settings screen; settings live in a file you edit by hand (on Linux, `~/.config/AirShow/AirShow.conf`). AirShow prints `Using config from ...` at startup and for `--help`, and the file starts with a comment pointing to the list of options. See [docs/configuration.md](docs/configuration.md) for every option.
+AirShow has no settings screen; settings live in a file you edit by hand (on Linux, `~/.config/AirShow/AirShow.conf`). AirShow prints its version and `Using config from ...` at startup and for `--help` (`airshow --version` prints the version and build details, such as whether RIST is included), and the file starts with a comment pointing to the list of options. See [docs/configuration.md](docs/configuration.md) for every option.
 
 ### Miracast discovery (Linux)
 
