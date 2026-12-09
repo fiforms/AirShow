@@ -78,6 +78,17 @@ namespace {
 std::atomic<int>  g_maxVideoHeight{1080};   // 0 = no limit
 std::atomic<bool> g_hardwareAcceleration{true};
 
+// EXPERIMENT: let decodebin use a V4L2 hardware H.264 decoder (Raspberry Pi) in the
+// SRT/RIST stream pipeline, with v4l2convert doing the RGBA conversion and the
+// downscale on the ISP instead of the CPU. Off unless AIRSHOW_V4L2_DECODE=1.
+bool v4l2DecodeEnabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("AIRSHOW_V4L2_DECODE");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
 // H.264 decoder for live mirroring: VA-API hardware decode (Intel/AMD GPUs;
 // vaapiFactory is the element the caller prefers), else software.
 //
@@ -179,7 +190,7 @@ GstPadProbeReturn videoTailProbe(GstPad*, GstPadProbeInfo* info, gpointer data) 
 
 // gpu: use vapostproc when available (and hardware acceleration is not disabled).
 // autoRotate: follow the stream's rotation tag (file playback). Never returns null.
-GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate) {
+GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool v4l2 = false) {
     GstElement* bin = gst_bin_new(name);
     std::vector<GstElement*> chain;
     if (gpu && g_hardwareAcceleration.load()) {
@@ -187,6 +198,10 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate) {
             if (autoRotate) g_object_set(post, "video-direction", 8 /* auto */, nullptr);
             chain.push_back(post);
         }
+    }
+    if (chain.empty() && v4l2 && !autoRotate) {
+        if (GstElement* conv = gst_element_factory_make("v4l2convert", nullptr)) chain.push_back(conv);
+        else g_warning("MediaPipeline: v4l2convert missing, using the CPU video tail");
     }
     if (chain.empty()) {
         if (autoRotate) {
@@ -227,14 +242,14 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate) {
 // Called when decodebin exposes its video pad: build the tail that matches the
 // decoder it chose and put it between the pre-linked queue and the video sink.
 void insertVideoTail(GstElement* decodebin, GstElement* queue, GstElement* sink,
-                     const char* name, bool gpu, bool autoRotate) {
+                     const char* name, bool gpu, bool autoRotate, bool v4l2 = false) {
     GstObject* pipe = gst_element_get_parent(decodebin);
     if (!pipe) return;
     GstPad* qsrc = gst_element_get_static_pad(queue, "src");
     const bool done = qsrc && gst_pad_is_linked(qsrc);
     if (qsrc) gst_object_unref(qsrc);
     if (!done) {
-        GstElement* tail = makeVideoTail(name, gpu, autoRotate);
+        GstElement* tail = makeVideoTail(name, gpu, autoRotate, v4l2);
         gst_bin_add(GST_BIN(pipe), tail);
         if (!gst_element_link_many(queue, tail, sink, nullptr))
             g_warning("MediaPipeline: could not link the video tail");
@@ -250,6 +265,7 @@ void insertVideoTail(GstElement* decodebin, GstElement* queue, GstElement* sink,
 // What decodebin chose, so the video tail can match the decoder's output.
 struct DecoderChoice {
     std::atomic<bool> vaDecoder{false};   // frames arrive as VA surfaces
+    std::atomic<bool> v4l2Decoder{false}; // frames arrive as V4L2 DMA buffers
 };
 
 guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* factory,
@@ -258,6 +274,11 @@ guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* fa
     const gchar* name  = GST_OBJECT_NAME(factory);
     const gchar* klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
     const bool isVideoDecoder = klass && strstr(klass, "Decoder") && strstr(klass, "Video");
+    if (name && isVideoDecoder && data && g_str_has_prefix(name, "v4l2") && v4l2DecodeEnabled()) {
+        static_cast<DecoderChoice*>(data)->v4l2Decoder = true;
+        g_message("MediaPipeline: trying V4L2 hardware decoder %s", name);
+        return kAutoplugTry;
+    }
     if (name && isVideoDecoder &&
         (g_str_has_prefix(name, "v4l2") ||
          (!g_hardwareAcceleration.load() && strstr(klass, "Hardware")))) {
@@ -1561,7 +1582,8 @@ struct DecodebinLink {
         if (!matches) return;
         if (self->tailSink)
             insertVideoTail(decodebin, self->target, self->tailSink, "str-videotail",
-                            self->choice && self->choice->vaDecoder, /*autoRotate=*/false);
+                            self->choice && self->choice->vaDecoder, /*autoRotate=*/false,
+                            self->choice && self->choice->v4l2Decoder);
 
         GstPad* sinkPad = gst_element_get_static_pad(self->target, "sink");
         if (sinkPad && !GST_PAD_IS_LINKED(sinkPad) &&
