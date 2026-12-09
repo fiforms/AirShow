@@ -57,7 +57,7 @@ Which protocols run. See *Choosing protocols* in the [README](../README.md#choos
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `policy` | `open` | For protocols not listed below: `open` turns them on (including ones added in later versions), `closed` turns them off. `--policy` overrides for one run |
-| `airplay`, `cast`, `dlna`, `miracast`, `wifi-direct`, `airshow` | by `policy` | `true` or `false` to switch that protocol on or off regardless of the policy. `wifi-direct` needs `miracast`. `--enable` and `--disable` override for one run |
+| `airplay`, `cast`, `dlna`, `miracast`, `wifi-direct`, `wifi-direct-sources`, `airshow` | by `policy` | `true` or `false` to switch that protocol on or off regardless of the policy. `wifi-direct` (the Win+K beacon) needs `miracast`; `wifi-direct-sources` (accepting Wi-Fi Direct connections from Android phones) needs `wifi-direct`, so `wifi-direct-sources=false` keeps Windows discovery and turns Android off. `--enable` and `--disable` override for one run |
 
 ## `[stream]`
 

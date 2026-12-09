@@ -104,6 +104,20 @@ void WifiDirectBeacon::setSourceHandler(std::function<void(const WifiDirectSourc
     m_sourceHandler = std::move(handler);
 }
 
+void WifiDirectBeacon::setSourceFilter(std::function<bool(const QString&)> filter) {
+    std::lock_guard<std::mutex> lock(m_filterMutex);
+    m_sourceFilter = std::move(filter);
+}
+
+bool WifiDirectBeacon::sourceAllowed(const QString& deviceAddress) const {
+    std::function<bool(const QString&)> filter;
+    {
+        std::lock_guard<std::mutex> lock(m_filterMutex);
+        filter = m_sourceFilter;
+    }
+    return !filter || filter(deviceAddress);
+}
+
 void WifiDirectBeacon::deliverSource(const WifiDirectSource& source) {
     // m_refreshTimer lives on the owner's thread and dies with this object, so
     // a delivery still queued at destruction is dropped.
@@ -273,6 +287,7 @@ struct WifiDirectBeacon::Impl : QObject {
     bool              accepting = false;       // between apply() and restore()
     bool              listenPaused = false;    // setListenPaused()
     std::string       pendingPeer;             // peer object we accepted
+    std::string       lastIgnoredPeer;         // last peer logged as ignored
     std::chrono::steady_clock::time_point pendingSince;
     WifiDirectSource  pendingSource;
     bool              groupActive = false;
@@ -608,8 +623,23 @@ struct WifiDirectBeacon::Impl : QObject {
         return get(peer, kPeerIf, prop, nullptr);
     }
 
+    // One line per peer, not per retry: a source that keeps asking would
+    // otherwise fill the log.
+    void logIgnored(const char* peer, const char* why, const QString& name = QString(),
+                    const QString& mac = QString()) {
+        if (lastIgnoredPeer == peer) return;
+        lastIgnoredPeer = peer;
+        g_message("WifiDirectBeacon: ignoring Wi-Fi Direct request from '%s' (%s): %s",
+                  qPrintable(name.isEmpty() ? QString::fromUtf8(peer) : name),
+                  qPrintable(mac), why);
+    }
+
     void onGoNegotiationRequest(const char* peer, guint16 passwordId) {
         if (!accepting) return;
+        if (!owner->acceptSources()) {
+            logIgnored(peer, "accepting Wi-Fi Direct sources is turned off");
+            return;
+        }
         QString name;
         if (GVariant* v = peerProperty(peer, "DeviceName")) {
             name = QString::fromUtf8(g_variant_get_string(v, nullptr));
@@ -643,6 +673,10 @@ struct WifiDirectBeacon::Impl : QObject {
         if (name.trimmed().isEmpty()) {
             // Some sources send no name (GNOME Network Displays)
             name = QStringLiteral("Wi-Fi Direct device %1").arg(mac);
+        }
+        if (!owner->sourceAllowed(mac)) {
+            logIgnored(peer, "it is not a remembered device (--approval known-only)", name, mac);
+            return;
         }
         pendingPeer   = peer;
         pendingSince  = std::chrono::steady_clock::now();

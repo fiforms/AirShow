@@ -37,6 +37,14 @@ public:
     // "always" or "never" (see WifiDirectBeacon::DropStation).
     void setWifiDirectDropStation(const QString& mode);
 
+    // Whether to accept Wi-Fi Direct connections from sources such as Android
+    // phones (the "wifi-direct-sources" protocol); the Win+K beacon is separate.
+    // Default: true. See WifiDirectBeacon::setAcceptSources.
+    void setWifiDirectAcceptSources(bool accept);
+    // Which sources (by P2P Device Address) may start a group; see
+    // WifiDirectBeacon::setSourceFilter. Call before start().
+    void setWifiDirectSourceFilter(std::function<bool(const QString&)> filter);
+
     // Called when a source (Android) has joined over Wi-Fi Direct and waits
     // for the sink to start the Miracast RTSP session. See WifiDirectBeacon.
     void setWifiDirectSourceHandler(std::function<void(const WifiDirectSource&)> handler);

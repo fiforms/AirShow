@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace airshow {
 
@@ -68,8 +69,9 @@ struct WifiDirectSource {
 // interface's address (wpa_supplicant only reports it).
 //
 // Accepting is not approval: anyone in radio range can form the group (as with
-// a TV). The connection is then subject to the same approval as any other
-// Miracast connection before the session starts (MiracastHandler). Only one
+// a TV), unless setAcceptSources(false) or setSourceFilter() says otherwise.
+// The connection is then subject to the same approval as any other Miracast
+// connection before the session starts (MiracastHandler). Only one
 // group at a time is accepted; PIN pairing is not supported.
 //
 // Needs a Wi-Fi adapter with P2P support and permission to use wpa_supplicant's
@@ -100,6 +102,21 @@ public:
     enum class DropStation { Auto, Always, Never };
     void setDropStation(DropStation m) { m_dropStation.store(static_cast<int>(m)); }
     DropStation dropStation() const { return static_cast<DropStation>(m_dropStation.load()); }
+
+    // Whether to accept Wi-Fi Direct connections from sources (Android) at all.
+    // Off: the beacon still makes the receiver show up in Win+K, but a
+    // Wi-Fi Direct request is ignored (wpa_supplicant answers it "information
+    // not yet available"), so nobody in radio range can make the Wi-Fi radio
+    // leave its channel to form a group. Settable any time.
+    void setAcceptSources(bool accept) { m_acceptSources.store(accept); }
+    bool acceptSources() const { return m_acceptSources.load(); }
+
+    // Asked, on the beacon's worker thread, before a Wi-Fi Direct request is
+    // accepted: given the source's P2P Device Address (lower-case "aa:bb:..."),
+    // return false to ignore the request. It runs before anything is touched
+    // (no group, no Wi-Fi disconnect), so an unwanted sender costs nothing. Must
+    // be thread-safe. Set before start().
+    void setSourceFilter(std::function<bool(const QString& deviceAddress)> filter);
 
     // For when the beacon is disabled: if a previous run was killed while the
     // beacon was on, restore the P2P settings it saved. Asynchronous.
@@ -136,6 +153,7 @@ private:
     void ensureWorker();
     void postApply(bool logResult);
     void deliverSource(const WifiDirectSource& source);  // any thread
+    bool sourceAllowed(const QString& deviceAddress) const;  // any thread
 
     struct Impl;                 // lives on m_thread (Linux)
     std::unique_ptr<Impl> d;
@@ -146,6 +164,9 @@ private:
     std::atomic<bool> m_active{false};
     std::atomic<int> m_dropStation{0};  // DropStation
     std::atomic<bool> m_applyPending{false};
+    std::atomic<bool> m_acceptSources{true};
+    mutable std::mutex m_filterMutex;
+    std::function<bool(const QString&)> m_sourceFilter;
 };
 
 } // namespace airshow

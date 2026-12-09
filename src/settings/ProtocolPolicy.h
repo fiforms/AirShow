@@ -47,6 +47,8 @@ public:
     static QStringList splitList(const QStringList& rawValues);
 
     // Effective state. wifi-direct needs miracast: it is off while miracast is.
+    // wifi-direct-sources needs wifi-direct. (wifi-direct alone is the Win+K
+    // beacon; sources adds accepting Wi-Fi Direct groups from phones.)
     bool isEnabled(const QString& name) const;
     QStringList enabledNames() const;
     QStringList disabledNames() const;

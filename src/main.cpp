@@ -519,6 +519,14 @@ static int runAirShow(int argc, char* argv[]) {
 
     airshow::DiscoveryManager discovery(&settings);
     discovery.setWifiDirectBeaconEnabled(protocols.isEnabled(QStringLiteral("wifi-direct")));
+    discovery.setWifiDirectAcceptSources(protocols.isEnabled(QStringLiteral("wifi-direct-sources")));
+    // With --approval known-only an unknown phone would be refused after its
+    // Wi-Fi Direct group formed (which moves the radio off the network's
+    // channel): don't let it form one.
+    discovery.setWifiDirectSourceFilter([&securityManager](const QString& deviceAddress) {
+        return !securityManager.refusesWithoutAsking(
+            airshow::MiracastHandler::approvalIdentifier({}, deviceAddress, {}));
+    });
     discovery.setProtocolPolicy(&protocols);
     discovery.setWifiDirectDropStation(parser.isSet(keepWifiOption)
                                            ? QStringLiteral("never")

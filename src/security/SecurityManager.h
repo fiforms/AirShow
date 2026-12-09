@@ -64,6 +64,13 @@ public:
     void setApprovalMode(ApprovalMode mode) { m_approvalMode = mode; }
     ApprovalMode approvalMode() const { return m_approvalMode; }
 
+    // True when a connection from this device would be turned away without
+    // asking anyone (--approval known-only and the device isn't remembered). For
+    // callers that can avoid work for a connection that is doomed. Any thread.
+    bool refusesWithoutAsking(const QString& deviceIdentifier) const {
+        return m_approvalMode == ApprovalMode::KnownOnly && !isTrusted(deviceIdentifier);
+    }
+
     // --- Synchronous approval (blocks calling thread) ----------------------
     //
     // Designed for protocol callbacks that run on non-Qt threads (UxPlay RAOP

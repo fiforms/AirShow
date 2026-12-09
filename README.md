@@ -101,7 +101,11 @@ With the beacon off, AirShow does not touch wpa_supplicant, won't appear in Win+
 
 ### Choosing protocols
 
-Each protocol can be switched on or off. A disabled protocol is not advertised, its handler is not started and its port is not opened. The names are `airplay`, `cast`, `dlna`, `miracast` (Windows, over the network), `wifi-direct` (the Win+K beacon and Android phones; carries Miracast, so it needs `miracast`) and `airshow`.
+Each protocol can be switched on or off. A disabled protocol is not advertised, its handler is not started and its port is not opened. The names are `airplay`, `cast`, `dlna`, `miracast` (Windows, over the network), `wifi-direct` (the Win+K beacon; carries Miracast, so it needs `miracast`), `wifi-direct-sources` (accepting Wi-Fi Direct connections from Android phones; needs `wifi-direct`) and `airshow`.
+
+**Windows only, no Android.** `--disable wifi-direct-sources` keeps AirShow in Win+K but ignores Wi-Fi Direct requests from phones. Windows connects over your network (MS-MICE), so only a computer on that network can start a session; a Wi-Fi Direct group needs only radio range, and forming one moves a single-radio adapter off your network's channel. Under `policy=closed`, enable `miracast` and `wifi-direct` for the same result. A closed-policy file written before `wifi-direct-sources` existed therefore no longer accepts Android until you add `wifi-direct-sources=true`.
+
+With `--approval known-only`, AirShow also ignores a Wi-Fi Direct request from a phone that isn't remembered, before any group forms, so a stranger can't make the radio leave its channel. (The phone's address can be spoofed by someone who has seen it, so this narrows the exposure rather than closing it.)
 
 There are two policies for protocols you don't mention:
 
