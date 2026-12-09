@@ -279,9 +279,10 @@ jobs:
             winpid=$(cat /proc/$pid/winpid)
             echo "winpid=$winpid"
             rc=0
-            timeout 240 gdb -p "$winpid" -batch \
+            timeout 200 gdb -p "$winpid" -batch \
               -ex "set pagination off" -ex "set debuginfod enabled off" \
-              -ex "info threads" -ex "thread apply all bt 30" \
+              -ex "set auto-load safe-path /" -ex "set backtrace limit 40" \
+              -ex "info threads" -ex "thread 1" -ex "bt" \
               > gdb.log 2>&1 < /dev/null || rc=$?
             echo "gdb exit status: $rc"
             head -n 400 gdb.log
