@@ -8,7 +8,8 @@ the pipeline), AirPlay/AirShow mirroring, Cast and DLNA use `v4l2h264dec` and se
 
 - **Test AirPlay with a real iPhone** (and rotate it mid-mirror): the pipeline logs
   `v4l2h264dec` but has only run with no sender. Mid-stream resolution changes with the V4L2
-  decoder are unverified, as is the hardware-to-software fallback (`runSoftwareFallback`).
+  decoder work for SRT (1080p, 720p, 1080p, 540p, 1080p in one stream, 30 fps each, no errors);
+  the AirPlay path and the hardware-to-software fallback (`runSoftwareFallback`) are unverified.
 - Cast streaming and DLNA/URI playback now use the I420 path (URI rotation is done by the
   renderer, from `YuvFrame::rotation`). Both are untested on the Pi: check Cast with a real
   sender, and DLNA with a rotated phone clip, seeking and a VOD file under `v4l2h264dec`.
