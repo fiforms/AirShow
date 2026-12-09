@@ -183,13 +183,14 @@ endif()
 # STATUS_ILLEGAL_INSTRUCTION (0xC000001D) on CPUs without it (issue #2).
 set(NO_MARCH_NATIVE ON CACHE BOOL "Do not build UxPlay with -march=native" FORCE)
 # UxPlay is built from a patched copy, so the submodule stays pristine. The patch
-# patches make PIN pairing enforceable, bounds-check the pairing requests and
-# bound the sizes in the mirror stream header.
+# patches make PIN pairing enforceable, bounds-check the pairing requests, bound the
+# sizes in the mirror stream header and fix PIN pairing for salts whose SRP numbers come out a byte short.
 set(UXPLAY_LIB_DIR "${CMAKE_BINARY_DIR}/uxplay-lib")
 set(UXPLAY_PATCHES
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-pin-hardening.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-mirror-payload-bounds.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-null-checks.patch")
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-null-checks.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-srp-salt-sizes.patch")
 file(GLOB_RECURSE UXPLAY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/*")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${UXPLAY_PATCHES} ${UXPLAY_LIB_SOURCES})
 find_package(Git REQUIRED)

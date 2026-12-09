@@ -433,6 +433,20 @@ TEST(AirPlayPairingTest, OversizedFieldsAreRejected) {
     EXPECT_EQ(setupStatus(c), 470);   // still serving
 }
 
+// Each pair-setup-pin start draws a new random salt, and the SRP verifier is a big number that
+// is one byte short for about one salt in 256. That used to refuse the start with a 470, so a
+// device failed to pair now and then. Repeat the start on one connection (each repeat is a
+// fresh SRP user) so that a short verifier is all but certain to turn up if it is refused.
+TEST(AirPlayPairingTest, PinSetupStartsForEverySalt) {
+    Server server(true);
+    Client c(server);
+    int refused = 0;
+    for (int i = 0; i < 3000; ++i) {
+        if (pinStart(c).status != 200) ++refused;
+    }
+    EXPECT_EQ(refused, 0) << "pair-setup-pin start refused for some salts";
+}
+
 TEST(AirPlayPairingTest, WithoutPinModePairingIsUnchanged) {
     Server server(false);
     Client c(server);

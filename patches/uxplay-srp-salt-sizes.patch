@@ -1,0 +1,54 @@
+--- a/pairing.c
++++ b/pairing.c
+@@ -526,23 +526,44 @@
+     int len_B = 0;
+     int len_s = 0;
+     int len_v = 0;
+-    srp_create_salted_verification_key(SRP_SHA, SRP_NG, device_id,
+-                                       (const unsigned char *) pin, strlen (pin),
+-                                       (const unsigned char **) &srp_s, &len_s,
+-                                       (const unsigned char **) &srp_v, &len_v,
+-                                       NULL, NULL);
+-    if (len_s != SRP_SALT_SIZE || len_v != SRP_VERIFIER_SIZE) {
++    /* The salt and the verifier are big numbers written without leading zero bytes, so either
++     * is a byte short for about one random salt in 256, and the exact sizes checked below
++     * refused that start (the device could not pair, now and then). Draw a new salt instead:
++     * the client hashes whatever salt it is sent, but the sizes here are fixed. */
++    for (int attempt = 0; attempt < 64; ++attempt) {
++        srp_s = NULL;
++        srp_v = NULL;
++        len_s = 0;
++        len_v = 0;
++        srp_create_salted_verification_key(SRP_SHA, SRP_NG, device_id,
++                                           (const unsigned char *) pin, strlen (pin),
++                                           (const unsigned char **) &srp_s, &len_s,
++                                           (const unsigned char **) &srp_v, &len_v,
++                                           NULL, NULL);
++        if (srp_s && srp_v && len_s == SRP_SALT_SIZE && len_v == SRP_VERIFIER_SIZE) {
++            break;
++        }
++        free (srp_s);
++        free (srp_v);
++        srp_s = NULL;
++        srp_v = NULL;
++    }
++    if (!srp_s || !srp_v) {
++        free (srp_s);
++        free (srp_v);
+         return -3;
+     }
+ 
+     memcpy(session->srp->salt, srp_s, SRP_SALT_SIZE);
+     memcpy(session->srp->verifier, srp_v, SRP_VERIFIER_SIZE);
++    free (srp_s);
++    free (srp_v);
+ 
+     *salt = (char *) session->srp->salt;
+     *len_salt = len_s;
+ 
+     srp_create_server_ephemeral_key(SRP_SHA, SRP_NG,
+-                                    srp_v, len_v,
++                                    session->srp->verifier, SRP_VERIFIER_SIZE,
+                                     srp_b, len_b,
+                                     (const unsigned char **) &srp_B, &len_B,
+                                     NULL, NULL, 1);
