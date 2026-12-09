@@ -12,6 +12,11 @@ the pipeline), AirPlay/AirShow mirroring, Cast and DLNA use `v4l2h264dec` and se
 - Cast streaming and DLNA/URI playback now use the I420 path (URI rotation is done by the
   renderer, from `YuvFrame::rotation`). Both are untested on the Pi: check Cast with a real
   sender, and DLNA with a rotated phone clip, seeking and a VOD file under `v4l2h264dec`.
+- HEVC: `v4l2slh265dec` (rpi-hevc-dec) outputs only the Broadcom tiled `NV12_128C8`; neither
+  `v4l2convert` nor `videoconvert` turns that into I420 fast (1080p30: about 158% CPU, against
+  75% for `avdec_h265`), so only `v4l2h264dec` is used. A hardware HEVC path would need the YUV
+  shader to sample that tiled layout (or a DRM/EGL import). 4K60 HEVC is beyond the software
+  decoder on a Pi 4 either way.
 - Still RGBA with no V4L2: the file/test pipeline (`initPipeline`, lowest priority).
 - Decide whether `AIRSHOW_V4L2_DECODE` should become the default on Raspberry Pi 4.
 

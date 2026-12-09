@@ -331,7 +331,11 @@ guint skipV4l2VideoDecoder(GstElement*, GstPad*, GstCaps*, GstElementFactory* fa
     const gchar* name  = GST_OBJECT_NAME(factory);
     const gchar* klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
     const bool isVideoDecoder = klass && strstr(klass, "Decoder") && strstr(klass, "Video");
-    if (name && isVideoDecoder && data && g_str_has_prefix(name, "v4l2") && v4l2DecodeEnabled()) {
+    // Only the H.264 decoder: v4l2slh265dec (Raspberry Pi 4) outputs the Broadcom tiled
+    // NV12_128C8 only, which neither the ISP nor videoconvert turns into I420 quickly
+    // (measured: 1080p30 HEVC costs about 158% CPU, against less with avdec_h265).
+    if (name && isVideoDecoder && data && std::strcmp(name, "v4l2h264dec") == 0 &&
+        v4l2DecodeEnabled()) {
         g_message("MediaPipeline: trying V4L2 hardware decoder %s", name);
         return kAutoplugTry;
     }
