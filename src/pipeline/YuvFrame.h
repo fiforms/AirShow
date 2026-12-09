@@ -17,6 +17,7 @@ struct YuvFrame {
     QImage y, u, v;                 // packed planes, see above
     bool   bt709     = true;        // BT.709 coefficients, else BT.601
     bool   fullRange = false;       // 0-255 samples, else 16-235 (luma) / 16-240 (chroma)
+    int    rotation  = 0;           // degrees clockwise to turn the picture for display: 0/90/180/270
 
     // Allocates a plane of w x h samples (padding bytes are left unset: never sampled).
     static QImage allocPlane(int w, int h) {

@@ -146,16 +146,31 @@ public:
         m_material.yuvToRgb = yuvMatrix(f.bt709, f.fullRange);
         m_material.dims = QVector4D(f.width, f.height, (f.width + 1) / 2, (f.height + 1) / 2);
         // Drawn 1:1, nearest luma is exact; any scaling wants bilinear.
-        m_material.linearLuma = (std::abs(dest.width() - f.width) > 0.5 ||
-                                 std::abs(dest.height() - f.height) > 0.5) ? 1.0f : 0.0f;
-        setRect(dest);
+        const bool turned = f.rotation % 180 != 0;
+        const int shownW = turned ? f.height : f.width, shownH = turned ? f.width : f.height;
+        m_material.linearLuma = (std::abs(dest.width() - shownW) > 0.5 ||
+                                 std::abs(dest.height() - shownH) > 0.5) ? 1.0f : 0.0f;
+        setRect(dest, f.rotation);
         markDirty(DirtyMaterial);
         return true;
     }
 
-    void setRect(const QRectF& r)
+    // The rotation turns the picture by moving the texture coordinates between the
+    // corners; the shader is unchanged.
+    void setRect(const QRectF& r, int rotation = 0)
     {
         QSGGeometry::updateTexturedRectGeometry(&m_geometry, r, QRectF(0, 0, 1, 1));
+        // Corners in strip order: top-left, bottom-left, top-right, bottom-right;
+        // the source corner each one shows.
+        static const float tc[4][4][2] = {
+            {{0, 0}, {0, 1}, {1, 0}, {1, 1}},   //   0
+            {{0, 1}, {1, 1}, {0, 0}, {1, 0}},   //  90 clockwise
+            {{1, 1}, {1, 0}, {0, 1}, {0, 0}},   // 180
+            {{1, 0}, {0, 0}, {1, 1}, {0, 1}},   // 270 clockwise
+        };
+        const auto& c = tc[((rotation / 90) % 4 + 4) % 4];
+        QSGGeometry::TexturedPoint2D* v = m_geometry.vertexDataAsTexturedPoint2D();
+        for (int i = 0; i < 4; ++i) { v[i].tx = c[i][0]; v[i].ty = c[i][1]; }
         markDirty(DirtyGeometry);
     }
 
@@ -287,7 +302,9 @@ QSGNode* VideoFrameSink::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             root->appendChildNode(node);
         }
         m_childIsYuv = true;
-        const QRectF dest = fitRect(boundingRect(), yuv->width, yuv->height, m_forceAspectRatio);
+        const bool turned = yuv->rotation % 180 != 0;
+        const QRectF dest = fitRect(boundingRect(), turned ? yuv->height : yuv->width,
+                                    turned ? yuv->width : yuv->height, m_forceAspectRatio);
         if (!node->setFrame(window(), *yuv, dest)) {
             if (node->hasTextures()) return root;  // keep showing the old frame
             root->removeChildNode(node);

@@ -234,6 +234,38 @@ TEST_F(PipelineTest, test_cast_vp8_frames_render) {
     EXPECT_EQ(pipeline.castPipeline(), nullptr);
 }
 
+// With a YuvFrameCallback the Cast sink takes I420 as decoded: packed planes reach the
+// YUV callback and nothing goes through the RGBA one.
+TEST_F(PipelineTest, test_cast_vp8_frames_reach_the_yuv_callback) {
+    auto frames = encodeFrames(
+        "videotestsrc num-buffers=15 ! video/x-raw,width=320,height=240,framerate=30/1 "
+        "! vp8enc deadline=1 keyframe-max-dist=5 ! appsink name=out sync=false");
+    ASSERT_GE(frames.size(), 10u) << "vp8enc unavailable?";
+
+    std::atomic<int> yuv{0}, rgba{0}, bad{0};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage) { ++rgba; });
+    pipeline.setYuvFrameCallback([&](airshow::YuvFramePtr f) {
+        const bool ok = f && !f->isNull() && f->width == 320 && f->height == 240 &&
+            f->y.width() == 80 && f->y.height() == 240 &&
+            f->u.width() == 40 && f->u.height() == 120 && f->v.size() == f->u.size();
+        if (!ok) ++bad;
+        ++yuv;
+    });
+    ASSERT_TRUE(pipeline.initCastPipeline("video/x-vp8", ""));
+    for (const auto& f : frames) {
+        pipeline.pushCastVideoFrame(f.bytes.data(), f.bytes.size(), f.key);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    for (int i = 0; i < 300 && yuv < 5; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    EXPECT_GE(yuv.load(), 5);
+    EXPECT_EQ(bad.load(), 0);
+    EXPECT_EQ(rgba.load(), 0);
+    pipeline.stopCast();
+}
+
 // Video policy (size cap, hardware acceleration) restored after each test below.
 struct VideoPolicyGuard {
     ~VideoPolicyGuard() {
@@ -339,17 +371,15 @@ TEST_F(PipelineTest, test_hardware_acceleration_off_still_fits) {
     EXPECT_EQ(h, 1080);
 }
 
-// DLNA / Cast URL playback of a phone video: a 4K clip tagged "rotate 90" comes out
-// upright (portrait) and fitted to the cap with its shape intact.
-TEST_F(PipelineTest, test_uri_rotated_4k_is_upright_and_fitted) {
-    VideoPolicyGuard guard;
-    const std::string path = std::string(g_get_tmp_dir()) + "/airshow-rot-test.mp4";
+// A 4K H.264 clip tagged "rotate 90" in the temp dir; "" if it could not be made.
+static std::string makeRotatedClip(const char* name) {
+    const std::string path = std::string(g_get_tmp_dir()) + "/" + name;
     const std::string launch =
         "videotestsrc num-buffers=30 ! video/x-raw,format=I420,width=3840,height=2160,framerate=30/1 "
         "! x264enc tune=zerolatency ! video/x-h264,profile=high ! h264parse ! taginject tags=\"image-orientation=rotate-90\" "
         "! mp4mux ! filesink location=" + path;
     GstElement* gen = gst_parse_launch(launch.c_str(), nullptr);
-    ASSERT_NE(gen, nullptr);
+    if (!gen) return {};
     gst_element_set_state(gen, GST_STATE_PLAYING);
     GstBus* bus = gst_element_get_bus(gen);
     GstMessage* msg = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND,
@@ -359,7 +389,15 @@ TEST_F(PipelineTest, test_uri_rotated_4k_is_upright_and_fitted) {
     gst_object_unref(bus);
     gst_element_set_state(gen, GST_STATE_NULL);
     gst_object_unref(gen);
-    if (!ok) GTEST_SKIP() << "could not generate a rotated test clip";
+    return ok ? path : std::string();
+}
+
+// DLNA / Cast URL playback of a phone video: a 4K clip tagged "rotate 90" comes out
+// upright (portrait) and fitted to the cap with its shape intact.
+TEST_F(PipelineTest, test_uri_rotated_4k_is_upright_and_fitted) {
+    VideoPolicyGuard guard;
+    const std::string path = makeRotatedClip("airshow-rot-test.mp4");
+    if (path.empty()) GTEST_SKIP() << "could not generate a rotated test clip";
 
     std::atomic<int> rendered{0}, width{0}, height{0};
     airshow::MediaPipeline pipeline;
@@ -379,6 +417,37 @@ TEST_F(PipelineTest, test_uri_rotated_4k_is_upright_and_fitted) {
     ASSERT_GE(rendered.load(), 3);
     EXPECT_EQ(width.load(), 1080) << "portrait after rotation, fitted to 1080 wide";
     EXPECT_EQ(height.load(), 1920);
+}
+
+// With a YuvFrameCallback the URI sink takes I420 and leaves the rotation to the
+// renderer: the planes keep the stored orientation (capped to the size limit) and the
+// frame carries the 90 degrees from the tag.
+TEST_F(PipelineTest, test_uri_rotated_4k_yuv_carries_the_rotation) {
+    VideoPolicyGuard guard;
+    airshow::MediaPipeline::setHardwareAcceleration(false);   // a GPU chain delivers RGBA
+    const std::string path = makeRotatedClip("airshow-rot-yuv-test.mp4");
+    if (path.empty()) GTEST_SKIP() << "could not generate a rotated test clip";
+
+    std::atomic<int> yuv{0}, rgba{0}, width{0}, height{0}, rotation{-1};
+    airshow::MediaPipeline pipeline;
+    pipeline.setVideoFrameCallback([&](QImage) { ++rgba; });
+    pipeline.setYuvFrameCallback([&](airshow::YuvFramePtr f) {
+        width = f->width; height = f->height; rotation = f->rotation;
+        ++yuv;
+    });
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setUri("file://" + path);
+    pipeline.playUri();
+    for (int i = 0; i < 500 && yuv < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    pipeline.stopUri();
+    std::remove(path.c_str());
+
+    ASSERT_GE(yuv.load(), 3);
+    EXPECT_EQ(rgba.load(), 0);
+    EXPECT_EQ(width.load(), 1920) << "stored orientation, fitted to the 1080-high box";
+    EXPECT_EQ(height.load(), 1080);
+    EXPECT_EQ(rotation.load(), 90);
 }
 
 // Opus audio frames are accepted by the Cast audio branch without errors.

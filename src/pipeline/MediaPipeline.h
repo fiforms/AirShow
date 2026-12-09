@@ -354,7 +354,10 @@ private:
     // no preroll); false for file/URI playback, which must play at its own pace.
     // acceptYuv: also accept I420 (needs a YuvFrameCallback; the caller's tail must
     // then produce I420 or RGBA).
-    GstElement* createVideoSink(const char* name, bool realtime, bool acceptYuv = false);
+    // autoRotate (with acceptYuv): follow the stream's image-orientation tag by setting
+    // YuvFrame::rotation, for a tail that leaves the rotation to the renderer.
+    GstElement* createVideoSink(const char* name, bool realtime, bool acceptYuv = false,
+                                bool autoRotate = false);
 
     VideoFrameCallback m_videoFrameCallback;
     YuvFrameCallback   m_yuvFrameCallback;

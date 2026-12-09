@@ -165,11 +165,13 @@ struct VideoTailState {
     int  inW = 0, inH = 0;
     bool swap = false;       // rotation by 90/270 degrees
     bool autoRotate = false;
+    bool deferRotation = false;    // the renderer rotates: the output keeps the input's orientation
     const char* format = "RGBA";   // or "I420": the tail's output, see makeVideoTail
 
     void update() {
         if (!caps || inW <= 0 || inH <= 0) return;
-        int w = swap ? inH : inW, h = swap ? inW : inH;
+        const bool turn = swap && !deferRotation;
+        int w = turn ? inH : inW, h = turn ? inW : inH;
         if (maxHeight > 0) {
             const double boxLong = maxHeight * 16.0 / 9.0, boxShort = maxHeight;
             const double lng = std::max(w, h), sht = std::min(w, h);
@@ -217,7 +219,8 @@ GstPadProbeReturn videoTailProbe(GstPad*, GstPadProbeInfo* info, gpointer data) 
 // gpu: use vapostproc when available (and hardware acceleration is not disabled).
 // autoRotate: follow the stream's rotation tag (file playback). Never returns null.
 // yuv: the sink takes I420, so without a GPU chain the tail leaves the colour
-// conversion to the renderer: it only converts what is not already I420 (a no-op
+// conversion (and, with autoRotate, the rotation: the sink reads the tag, see
+// createVideoSink) to the renderer: it only converts what is not already I420 (a no-op
 // for avdec_h264 and v4l2h264dec) and still applies the size cap.
 GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool yuv = false) {
     GstElement* bin = gst_bin_new(name);
@@ -228,9 +231,9 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool yuv 
             chain.push_back(post);
         }
     }
-    const bool i420 = chain.empty() && yuv && !autoRotate;
+    const bool i420 = chain.empty() && yuv;
     if (chain.empty()) {
-        if (autoRotate) {
+        if (autoRotate && !i420) {
             if (GstElement* flip = gst_element_factory_make("videoflip", nullptr)) {
                 g_object_set(flip, "video-direction", 8 /* auto */, nullptr);
                 chain.push_back(flip);
@@ -249,6 +252,7 @@ GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool yuv 
     st->maxHeight = g_maxVideoHeight.load();
     st->autoRotate = autoRotate;
     if (i420) st->format = "I420";
+    st->deferRotation = i420 && autoRotate;
     GstCaps* c = gst_caps_from_string(i420 ? "video/x-raw,format=I420" : "video/x-raw,format=RGBA");
     g_object_set(caps, "caps", c, nullptr);
     gst_caps_unref(c);
@@ -774,6 +778,9 @@ MediaPipeline::VideoFrameCallback MediaPipeline::videoFrameCallback() const
     return m_videoFrameCallback;
 }
 
+// The sink's orientation tag, as clockwise degrees (see createVideoSink's autoRotate).
+static constexpr const char* kSinkRotationKey = "airshow-rotation";
+
 // Static appsink new-sample callback — runs on GStreamer's streaming thread.
 // Pulls the sample, maps the video frame, converts to QImage (RGBA), and
 // invokes the registered VideoFrameCallback so the Qt item can render it.
@@ -807,6 +814,9 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
                     auto yuv = std::make_shared<YuvFrame>();
                     yuv->width  = w;
                     yuv->height = h;
+                    if (auto* rot = static_cast<std::atomic<int>*>(
+                            g_object_get_data(G_OBJECT(sink), kSinkRotationKey)))
+                        yuv->rotation = rot->load();
                     QImage* planes[3] = {&yuv->y, &yuv->u, &yuv->v};
                     for (int p = 0; p < 3; ++p) {
                         const int pw = GST_VIDEO_FRAME_COMP_WIDTH(&vframe, p);
@@ -864,7 +874,25 @@ GstFlowReturn MediaPipeline::onNewVideoSample(GstAppSink* sink, gpointer userDat
     return GST_FLOW_OK;
 }
 
-GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool acceptYuv)
+static GstPadProbeReturn sinkOrientationProbe(GstPad*, GstPadProbeInfo* info, gpointer data) {
+    GstEvent* ev = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(ev) != GST_EVENT_TAG) return GST_PAD_PROBE_OK;
+    GstTagList* tags = nullptr;
+    gst_event_parse_tag(ev, &tags);
+    gchar* orient = nullptr;
+    if (tags && gst_tag_list_get_string(tags, GST_TAG_IMAGE_ORIENTATION, &orient)) {
+        int deg = 0;
+        if (strstr(orient, "rotate-90")) deg = 90;
+        else if (strstr(orient, "rotate-180")) deg = 180;
+        else if (strstr(orient, "rotate-270")) deg = 270;
+        static_cast<std::atomic<int>*>(data)->store(deg);
+        g_free(orient);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool acceptYuv,
+                                           bool autoRotate)
 {
     bool haveOutput;
     {
@@ -912,6 +940,15 @@ GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool
         nullptr,                               // new_event (padding)
     };
     gst_app_sink_set_callbacks(GST_APP_SINK(sink), &appsinkCbs, this, nullptr);
+    if (acceptYuv && autoRotate) {
+        auto* rotation = new std::atomic<int>(0);
+        g_object_set_data_full(G_OBJECT(sink), kSinkRotationKey, rotation,
+                               [](gpointer d) { delete static_cast<std::atomic<int>*>(d); });
+        GstPad* pad = gst_element_get_static_pad(sink, "sink");
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, sinkOrientationProbe,
+                          rotation, nullptr);
+        gst_object_unref(pad);
+    }
     return sink;
 }
 
@@ -1238,7 +1275,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     // instead paces the sender through TCP.
     GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
-    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
+    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live, /*acceptYuv=*/true, /*autoRotate=*/true);
     // Rotation metadata (phone video), RGBA conversion and the size cap are applied
     // by a tail built when the video pad appears (see makeVideoTail / insertVideoTail).
     gst_object_unref(videoConvert);
@@ -1323,8 +1360,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         GstElement* videoSink;
         GstElement* audioSink;
         DecoderChoice* choice;
+        bool yuv;                 // the video sink takes I420 (see makeVideoTail)
         UriPadHelper(GstElement* vi, GstElement* ac, GstElement* vs, GstElement* as, DecoderChoice* c)
-            : videoIn(vi), audioConvert(ac), videoSink(vs), audioSink(as), choice(c) {
+            : videoIn(vi), audioConvert(ac), videoSink(vs), audioSink(as), choice(c),
+              yuv(sinkTakesI420(vs)) {
             gst_object_ref(videoSink);
             gst_object_ref(audioSink);
         }
@@ -1365,7 +1404,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
                     return;
                 }
                 insertVideoTail(decodebin, payload->videoIn, payload->videoSink, "uri-videotail",
-                                payload->choice->vaDecoder, /*autoRotate=*/true);
+                                payload->choice->vaDecoder, /*autoRotate=*/true, payload->yuv);
                 GstPad* sinkPad = gst_element_get_static_pad(payload->videoIn, "sink");
                 if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
                     if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
@@ -1456,6 +1495,8 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     m_uriContext = context;
 
     // Software decode only on V4L2 platforms — see skipV4l2VideoDecoder.
+    if (v4l2DecodeEnabled())
+        g_signal_connect(uridecodebin, "autoplug-query", G_CALLBACK(systemMemoryOnly), nullptr);
     g_signal_connect(uridecodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), choice);
 
     m_uriPipeline  = pipeline;
@@ -1751,22 +1792,29 @@ bool MediaPipeline::initCastPipeline(const std::string& videoCaps, const std::st
         GstElement* inQueue      = makeLeakyQueue("cast-video-queue", 8);
         GstElement* decode       = gst_element_factory_make("decodebin", "cast-video-decode");
         GstElement* outQueue     = makeLeakyQueue("cast-video-outqueue", 2);
-        GstElement* convert      = gst_element_factory_make("videoconvert", "cast-videoconvert");
-        GstElement* sink         = createVideoSink("cast-videosink", /*realtime=*/true);
-        if (!videoSrc || !inQueue || !decode || !outQueue || !convert || !sink) {
-            for (GstElement* e : {videoSrc, inQueue, decode, outQueue, convert, sink})
+        GstElement* sink         = createVideoSink("cast-videosink", /*realtime=*/true, /*acceptYuv=*/true);
+        if (!videoSrc || !inQueue || !decode || !outQueue || !sink) {
+            for (GstElement* e : {videoSrc, inQueue, decode, outQueue, sink})
                 if (e) gst_object_unref(e);
             return fail("failed to create video elements");
         }
-        gst_bin_add_many(GST_BIN(pipeline), videoSrc, inQueue, decode, outQueue, convert, sink, nullptr);
-        if (!gst_element_link_many(videoSrc, inQueue, decode, nullptr) ||
-            !gst_element_link_many(outQueue, convert, sink, nullptr)) {
+        gst_bin_add_many(GST_BIN(pipeline), videoSrc, inQueue, decode, outQueue, sink, nullptr);
+        // outQueue is linked to the sink by the tail built when decodebin exposes its
+        // video pad (see makeVideoTail / insertVideoTail).
+        if (!gst_element_link_many(videoSrc, inQueue, decode, nullptr)) {
             return fail("failed to link video branch");
         }
         g_object_set(decode, "async-handling", FALSE, nullptr);
+        if (v4l2DecodeEnabled())
+            g_signal_connect(decode, "autoplug-query", G_CALLBACK(systemMemoryOnly), nullptr);
+        auto* choice = new DecoderChoice;
+        g_object_set_data_full(G_OBJECT(decode), "airshow-decoder-choice", choice,
+                               [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
+        g_signal_connect(decode, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), choice);
         g_signal_connect_data(decode, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
-                              new DecodebinLink{"video/", outQueue}, DecodebinLink::free,
-                              GConnectFlags(0));
+                              new DecodebinLink{"video/", outQueue, sink, choice,
+                                                 sinkTakesI420(sink)},
+                              DecodebinLink::free, GConnectFlags(0));
     }
 
     GstElement* audioSrc = nullptr;
