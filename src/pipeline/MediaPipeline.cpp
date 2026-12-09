@@ -125,6 +125,20 @@ GstElement* makeH264Decoder(const char* vaapiFactory, const char* name, const ch
     return nullptr;
 }
 
+// Whether the video sink takes I420 as it is (see makeVideoTail's yuv): an appsink
+// built with a YuvFrameCallback does; one with only the RGBA callback does not.
+// A fakesink (headless) takes anything.
+bool sinkTakesI420(GstElement* sink) {
+    if (!sink || !GST_IS_APP_SINK(sink)) return true;
+    GstCaps* caps = nullptr;
+    g_object_get(sink, "caps", &caps, nullptr);
+    GstCaps* i420 = gst_caps_from_string("video/x-raw,format=I420");
+    const bool ok = caps && gst_caps_can_intersect(caps, i420);
+    gst_caps_unref(i420);
+    if (caps) gst_caps_unref(caps);
+    return ok;
+}
+
 // RGBA conversion for the appsink is per-pixel CPU work: use every core.
 void useAllCores(GstElement* videoConvert) {
     if (videoConvert &&
@@ -967,15 +981,17 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     }
 
     // Video decoder: hardware (VA-API) first, avdec_h264 fallback (D-12)
-    bool gpuDecode = false;
+    bool gpuDecode = false, v4l2Decode = false;
     GstElement* videoDecode = makeH264Decoder("vaapih264dec", "videodecode",
-                                              "MediaPipeline::initAppsrcPipeline", &gpuDecode);
+                                              "MediaPipeline::initAppsrcPipeline", &gpuDecode,
+                                              /*allowV4l2=*/true, &v4l2Decode);
+
+    GstElement* videoSink = createVideoSink("videosink", /*realtime=*/true, /*acceptYuv=*/true);
+    const bool yuvTail = sinkTakesI420(videoSink);
     if (videoConvert) {
         gst_object_unref(videoConvert);
-        videoConvert = makeVideoTail("videotail", gpuDecode, /*autoRotate=*/false);
+        videoConvert = makeVideoTail("videotail", gpuDecode, /*autoRotate=*/false, yuvTail);
     }
-
-    GstElement* videoSink = createVideoSink("videosink", /*realtime=*/true);
 
     // Verify all mandatory elements were created
     if (!pipeline || !videoAppsrc || !videoQueue || !h264parse || !decodeQueue ||
@@ -1117,7 +1133,8 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     m_appsrcHw.sink = "videosink";
     m_appsrcHw.cycle = {"video_appsrc", "video_queue"};
     m_appsrcHw.wholePipeline = false;
-    resetHwFallback(m_appsrcHw, m_pipeline, gpuDecode);
+    m_appsrcHw.yuv = yuvTail;
+    resetHwFallback(m_appsrcHw, m_pipeline, gpuDecode || v4l2Decode);
     watchHardwareDecode(m_appsrcHw);
     // Sync handler (runs on streaming threads; no main loop needed): log errors and
     // start the software fallback when the hardware decoder fails. Removed in stop().
@@ -1877,15 +1894,20 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
             nullptr);
     }
 
+    // videoconvert only stands in for the null check: the real tail is built below,
+    // once the sink says which format it takes.
     GstElement* videoConvert = gst_element_factory_make("videoconvert", "mir-videoconvert");
+    const bool haveConvert = videoConvert != nullptr;
     if (videoConvert) {
         gst_object_unref(videoConvert);
-        videoConvert = makeVideoTail("mir-videotail", gpuDecode, /*autoRotate=*/false, /*yuv=*/true);
+        videoConvert = nullptr;
     }
 
     // Screen mirroring: show frames as soon as they decode (same as AirPlay/Cast).
     // Clock-synced presentation drops or stalls frames from this live source.
     GstElement* videoSink  = createVideoSink("mir-videosink", /*realtime=*/true, /*acceptYuv=*/true);
+    const bool yuvTail = sinkTakesI420(videoSink);
+    if (haveConvert) videoConvert = makeVideoTail("mir-videotail", gpuDecode, /*autoRotate=*/false, yuvTail);
 
     // Audio branch (pre-created, linked in pad-added)
     GstElement* audioQueue    = gst_element_factory_make("queue",        "mir-audioqueue");
@@ -2073,7 +2095,7 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     m_miracastHw.sink = "mir-videosink";
     m_miracastHw.cycle.clear();
     m_miracastHw.wholePipeline = true;   // tsdemux fails for good on not-negotiated
-    m_miracastHw.yuv = true;             // the software tail hands I420 to the renderer too
+    m_miracastHw.yuv = yuvTail;          // the software tail hands I420 to the renderer too
     resetHwFallback(m_miracastHw, m_miracastPipeline, gpuDecode || v4l2Decode);
     watchHardwareDecode(m_miracastHw);
 
@@ -2364,7 +2386,8 @@ bool MediaPipeline::initStreamPipeline(const StreamSourceConfig& config) {
                            [](gpointer d) { delete static_cast<DecoderChoice*>(d); });
     g_signal_connect(decodebin, "autoplug-select", G_CALLBACK(skipV4l2VideoDecoder), streamChoice);
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
-                          new DecodebinLink{"video/", decodeQueue, videoSink, streamChoice, /*yuv=*/true},
+                          new DecodebinLink{"video/", decodeQueue, videoSink, streamChoice,
+                                             sinkTakesI420(videoSink)},
                           DecodebinLink::free, GConnectFlags(0));
     g_signal_connect_data(decodebin, "pad-added", G_CALLBACK(DecodebinLink::onPadAdded),
                           new DecodebinLink{"audio/", audioQueue}, DecodebinLink::free,
