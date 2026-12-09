@@ -1,5 +1,21 @@
 # TODO
 
+## I420 / V4L2 hardware decode follow-ups
+
+Raspberry Pi 4B, `AIRSHOW_V4L2_DECODE=1`. SRT/RIST, Miracast (including MS-MICE, which shares
+the pipeline) and AirPlay/AirShow mirroring use `v4l2h264dec` and send I420 to the GPU
+(`VideoFrameSink`'s YUV path). SRT/RIST and Miracast were measured on a Pi 4B at 1080p30.
+
+- **Test AirPlay with a real iPhone** (and rotate it mid-mirror): the pipeline logs
+  `v4l2h264dec` but has only run with no sender. Mid-stream resolution changes with the V4L2
+  decoder are unverified, as is the hardware-to-software fallback (`runSoftwareFallback`).
+- Not on the I420 path yet (still RGBA, CPU conversion, no V4L2): Cast streaming
+  (`cast-videosink`), DLNA/URI playback (`uri-videosink`, rotation-aware tail) and the
+  file/test pipeline. Cast and DLNA decode via decodebin, so they would need the same
+  `systemMemoryOnly` caps handler and a `DecodebinLink` with `yuv` set; URI playback also needs
+  the rotation handled without a CPU tail.
+- Decide whether `AIRSHOW_V4L2_DECODE` should become the default on Raspberry Pi 4.
+
 ## Flaky / failing tests (investigate separately from feature work)
 
 Found 2026-12-03 while running the full suite on `feature/srt-receiver`. None are caused by
