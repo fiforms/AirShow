@@ -218,20 +218,26 @@ GstPadProbeReturn videoTailProbe(GstPad*, GstPadProbeInfo* info, gpointer data) 
 
 // gpu: use vapostproc when available (and hardware acceleration is not disabled).
 // autoRotate: follow the stream's rotation tag (file playback). Never returns null.
-// yuv: the sink takes I420, so without a GPU chain the tail leaves the colour
+// yuv: the sink takes I420, so the tail outputs I420 and leaves the colour
 // conversion (and, with autoRotate, the rotation: the sink reads the tag, see
-// createVideoSink) to the renderer: it only converts what is not already I420 (a no-op
-// for avdec_h264 and v4l2h264dec) and still applies the size cap.
+// createVideoSink) to the renderer. Without a GPU chain it only converts what is not
+// already I420 (a no-op for avdec_h264 and v4l2h264dec); with vapostproc, the GPU
+// scales and hands over I420. Either way the size cap still applies.
+// vapostproc is never asked for RGBA when I420 will do: Mesa's radeonsi VA driver
+// (Renoir, GStreamer 1.28.2, Mesa 26.2.4) writes ABGR bytes into buffers negotiated as
+// RGBA, which showed every stream washed out pink; RGBx, BGRA, I420 and NV12 are right.
 GstElement* makeVideoTail(const char* name, bool gpu, bool autoRotate, bool yuv = false) {
     GstElement* bin = gst_bin_new(name);
     std::vector<GstElement*> chain;
+    const bool i420 = yuv;
     if (gpu && g_hardwareAcceleration.load()) {
         if (GstElement* post = gst_element_factory_make("vapostproc", nullptr)) {
-            if (autoRotate) g_object_set(post, "video-direction", 8 /* auto */, nullptr);
+            // With I420 output the renderer turns the picture (see above): turning
+            // here too would turn it twice.
+            if (autoRotate && !i420) g_object_set(post, "video-direction", 8 /* auto */, nullptr);
             chain.push_back(post);
         }
     }
-    const bool i420 = chain.empty() && yuv;
     if (chain.empty()) {
         if (autoRotate && !i420) {
             if (GstElement* flip = gst_element_factory_make("videoflip", nullptr)) {
