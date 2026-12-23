@@ -49,6 +49,11 @@ private:
     bool   m_dirty            = false;
     bool   m_cleared          = false;  // clear() pending for the render thread
     bool   m_childIsYuv       = false;  // render thread: kind of node in the scene graph
+    // Render thread: size (as displayed, after rotation) and rotation of the frame the
+    // child node shows, so it can be fitted again when the item is resized.
+    int    m_drawnWidth       = 0;
+    int    m_drawnHeight      = 0;
+    int    m_drawnRotation    = 0;
     bool   m_forceAspectRatio = true;
 };
 

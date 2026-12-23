@@ -58,6 +58,7 @@ public:
     void onAudioFrame(void* data);
     void onConnectionInit();
     void onConnectionDestroy();
+    void onConnectionReset();
     void onConnTeardown(bool* teardown_96, bool* teardown_110);
     void onAudioGetFormat(unsigned char* ct, unsigned short* spf,
                           bool* usingScreen, bool* isMedia, uint64_t* audioFormat);
@@ -87,6 +88,7 @@ private:
     DiscoveryManager* m_discoveryManager = nullptr;
     SecurityManager*  m_securityManager  = nullptr;
     SessionArbiter*   m_arbiter          = nullptr;
+    unsigned short    m_port             = 0;   // RAOP port, for restarts
     std::string       m_deviceId;
     std::string       m_keyfilePath;
     // Written on UxPlay's httpd thread (onReportClientRequest), read on its

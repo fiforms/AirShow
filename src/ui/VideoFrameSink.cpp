@@ -273,11 +273,23 @@ QSGNode* VideoFrameSink::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
                 if (m_childIsYuv) static_cast<YuvNode*>(c)->setRect(QRectF());
                 else static_cast<QSGSimpleTextureNode*>(c)->setRect(QRectF());
             }
+            m_drawnWidth = m_drawnHeight = 0;
             return oldNode;
         }
         m_cleared = false;
-        if (!m_dirty || (m_pendingFrame.isNull() && !m_pendingYuv))
+        if (!m_dirty || (m_pendingFrame.isNull() && !m_pendingYuv)) {
+            // No new frame, but the item may have been resized or turned (the
+            // rotation controls swap its width and height): fit the frame
+            // already shown to the new bounds.
+            if (oldNode && oldNode->firstChild() && m_drawnWidth > 0 && m_drawnHeight > 0) {
+                const QRectF dest = fitRect(boundingRect(), m_drawnWidth, m_drawnHeight,
+                                            m_forceAspectRatio);
+                QSGNode* c = oldNode->firstChild();
+                if (m_childIsYuv) static_cast<YuvNode*>(c)->setRect(dest, m_drawnRotation);
+                else static_cast<QSGSimpleTextureNode*>(c)->setRect(dest);
+            }
             return oldNode;
+        }
         frame = m_pendingFrame;
         yuv   = m_pendingYuv;
         m_dirty = false;
@@ -309,8 +321,12 @@ QSGNode* VideoFrameSink::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             if (node->hasTextures()) return root;  // keep showing the old frame
             root->removeChildNode(node);
             delete node;
+            m_drawnWidth = m_drawnHeight = 0;
             return root;
         }
+        m_drawnWidth    = turned ? yuv->height : yuv->width;
+        m_drawnHeight   = turned ? yuv->width : yuv->height;
+        m_drawnRotation = yuv->rotation;
         return root;
     }
 
@@ -337,12 +353,16 @@ QSGNode* VideoFrameSink::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         if (node->texture()) return root;
         root->removeChildNode(node);  // brand-new node with nothing to show
         delete node;
+        m_drawnWidth = m_drawnHeight = 0;
         return root;
     }
     // Delete the old texture before replacing (safe — we're on the render thread).
     delete node->texture();
     node->setTexture(tex);
     node->setRect(fitRect(boundingRect(), frame.width(), frame.height(), m_forceAspectRatio));
+    m_drawnWidth    = frame.width();
+    m_drawnHeight   = frame.height();
+    m_drawnRotation = 0;
     return root;
 }
 

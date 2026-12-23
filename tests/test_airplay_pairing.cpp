@@ -355,7 +355,8 @@ TEST(AirPlayHardeningTest, SetupWithShortEivOrEkeyIsRefused) {
     pairAndVerify(c);
     const std::string ekey(72, 'k'), eiv(16, 'i');
     for (const auto& body : {setupBody("iv", ekey, true, true), setupBody(eiv, "short", true, true)})
-        c.request("SETUP", "rtsp://127.0.0.1/1", body, "application/x-apple-binary-plist");
+        EXPECT_EQ(c.request("SETUP", "rtsp://127.0.0.1/1", body,
+                            "application/x-apple-binary-plist").status, 400);
     // the same connection and the server still work
     EXPECT_NE(setupStatus(c), 0);
 }
@@ -367,6 +368,28 @@ TEST(AirPlayHardeningTest, SetupWithoutUserAgentDoesNotCrash) {
     c.request("SETUP", "rtsp://127.0.0.1/1", setupBody(std::string(16, 'i'), std::string(72, 'k'), true, true),
               "application/x-apple-binary-plist");
     EXPECT_NE(setupStatus(c), 0);
+}
+
+// A session ID the connection never stored, or a changed one, used to hit
+// assert(!strcmp(id, NULL)) or abort (patches/uxplay-receiver-hardening.patch).
+TEST(AirPlayHardeningTest, SessionIdOnAnRtspConnectionIsRefused) {
+    Server server(false);
+    Client c(server);
+    ASSERT_EQ(c.request("OPTIONS", "*", "").status, 200);
+    const std::string head = "OPTIONS * RTSP/1.0\r\nCSeq: 2\r\nX-Apple-Session-ID: x\r\n\r\n";
+    c.sock.write(head.data(), static_cast<qint64>(head.size()));
+    ASSERT_TRUE(c.sock.waitForReadyRead(3000));
+    EXPECT_TRUE(c.sock.readAll().startsWith("RTSP/1.0 400"));
+    EXPECT_EQ(c.request("OPTIONS", "*", "").status, 200);
+}
+
+// Password mode: a client controls the whole Authorization header.
+TEST(AirPlayHardeningTest, MalformedDigestAuthorizationIsRejected) {
+    for (const char* header : {"", "x", "Digest username=\"a\"",
+                               "Digest username=\"a\",realm=\"r\",nonce=\"n\",uri=\"u\"",
+                               "Digest username=\"a\",realm=\"r\",nonce=\"n\",uri=\"u\",qop=auth,response=\"z\""}) {
+        EXPECT_FALSE(pairing_digest_verify("SETUP", header, "secret")) << header;
+    }
 }
 
 TEST(AirPlayPairingTest, RememberedKeyReconnects) {
@@ -443,16 +466,6 @@ TEST(AirPlayPairingTest, PinStartNeverFailsOnShortVerifier) {
     EXPECT_TRUE(failures.empty()) << "pair-setup-pin start refused:" << seen;
 }
 
-TEST(AirPlayPairingTest, OversizedFieldsAreRejected) {
-    Server server(true);
-    Client c(server);
-    ASSERT_EQ(pinStart(c).status, 200);
-    EXPECT_EQ(pinRequest(c, {{"pk", std::string(256, 'a')},
-                             {"proof", std::string(4096, 'b')}}).status, 470);
-    EXPECT_EQ(pinRequest(c, {{"epk", "x"}, {"authTag", "y"}}).status, 470);
-    EXPECT_EQ(setupStatus(c), 470);   // still serving
-}
-
 // Each pair-setup-pin start draws a new random salt, and the SRP verifier is a big number that
 // is one byte short for about one salt in 256. That used to refuse the start with a 470, so a
 // device failed to pair now and then. Repeat the start on one connection (each repeat is a
@@ -465,6 +478,16 @@ TEST(AirPlayPairingTest, PinSetupStartsForEverySalt) {
         if (pinStart(c).status != 200) ++refused;
     }
     EXPECT_EQ(refused, 0) << "pair-setup-pin start refused for some salts";
+}
+
+TEST(AirPlayPairingTest, OversizedFieldsAreRejected) {
+    Server server(true);
+    Client c(server);
+    ASSERT_EQ(pinStart(c).status, 200);
+    EXPECT_EQ(pinRequest(c, {{"pk", std::string(256, 'a')},
+                             {"proof", std::string(4096, 'b')}}).status, 470);
+    EXPECT_EQ(pinRequest(c, {{"epk", "x"}, {"authTag", "y"}}).status, 470);
+    EXPECT_EQ(setupStatus(c), 470);   // still serving
 }
 
 TEST(AirPlayPairingTest, WithoutPinModePairingIsUnchanged) {

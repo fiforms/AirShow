@@ -55,6 +55,10 @@ static void raop_cb_conn_destroy(void* cls) {
     static_cast<airshow::AirPlayHandler*>(cls)->onConnectionDestroy();
 }
 
+static void raop_cb_conn_reset(void* cls, int /*reason*/) {
+    static_cast<airshow::AirPlayHandler*>(cls)->onConnectionReset();
+}
+
 static void raop_cb_conn_teardown(void* cls, bool* teardown_96, bool* teardown_110) {
     static_cast<airshow::AirPlayHandler*>(cls)->onConnTeardown(teardown_96, teardown_110);
 }
@@ -109,8 +113,8 @@ static void raop_cb_on_video_acquire_playback_info(void*, playback_info_t* info)
 static float raop_cb_on_video_playlist_remove(void*) { return 0.0f; }
 
 static void raop_cb_video_reset(void* /*cls*/, reset_type_t /*reset_type*/) {
-    // Called on RTP shutdown / connection reset. Pipeline teardown is handled
-    // by onConnectionDestroy(); this stub satisfies UxPlay's unconditional call.
+    // Called on RTP shutdown. Pipeline teardown is handled by
+    // onConnectionDestroy(); this stub satisfies UxPlay's unconditional call.
 }
 
 static void raop_cb_conn_feedback(void* /*cls*/) {
@@ -163,7 +167,7 @@ void AirPlayHandler::setArbiter(SessionArbiter* arbiter) {
             if (!m_raop || !m_running) return;
             g_message("AirPlayHandler: session replaced — restarting the AirPlay server");
             raop_stop_httpd(m_raop);
-            unsigned short port = 7000;
+            unsigned short port = m_port ? m_port : 7000;
             if (raop_start_httpd(m_raop, &port) < 0)
                 g_warning("AirPlayHandler: could not restart the AirPlay server");
         }, Qt::QueuedConnection);
@@ -185,6 +189,7 @@ bool AirPlayHandler::start() {
     callbacks.conn_init             = raop_cb_conn_init;
     callbacks.conn_destroy          = raop_cb_conn_destroy;
     callbacks.conn_teardown         = raop_cb_conn_teardown;
+    callbacks.conn_reset            = raop_cb_conn_reset;
     callbacks.audio_get_format      = raop_cb_audio_get_format;
     callbacks.report_client_request       = raop_cb_report_client_request;
     callbacks.audio_set_client_volume     = raop_cb_audio_set_client_volume;
@@ -306,6 +311,7 @@ bool AirPlayHandler::start() {
                   static_cast<unsigned>(port));
     }
 
+    m_port    = port;
     m_running = true;
     return true;
 }
@@ -400,6 +406,25 @@ void AirPlayHandler::onAudioFrame(void* rawData) {
         g_warning("AirPlayHandler::onAudioFrame — gst_app_src_push_buffer failed (ret=%d)", ret);
     }
     gst_object_unref(audioAppsrc);
+}
+
+void AirPlayHandler::onConnectionReset() {
+    // The mirror stream was dropped (bad data or a reset), but the sender's control
+    // connection is still open and would show a frozen picture. This runs on the
+    // mirror thread, and only the Qt thread may restart the server: restarting
+    // closes every connection, which also runs onConnectionDestroy().
+    if (m_connectionBridge) {
+        QMetaObject::invokeMethod(m_connectionBridge, [this]() {
+            if (!m_raop) return;
+            g_warning("AirPlayHandler: mirror connection dropped — ending the session");
+            raop_stop_httpd(m_raop);
+            unsigned short port = m_port;
+            if (raop_start_httpd(m_raop, &port) < 0) {
+                g_warning("AirPlayHandler: could not restart the RAOP server");
+                m_running = false;
+            }
+        }, Qt::QueuedConnection);
+    }
 }
 
 void AirPlayHandler::onConnTeardown(bool* teardown_96, bool* teardown_110) {
