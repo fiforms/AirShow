@@ -117,6 +117,17 @@ static void raop_cb_video_reset(void* /*cls*/, reset_type_t /*reset_type*/) {
     // onConnectionDestroy(); this stub satisfies UxPlay's unconditional call.
 }
 
+// The mirror thread calls these when the sender's screen sleeps (e.g. the phone is
+// locked) and wakes. The stream resumes on the same connection, so keep the session;
+// the last picture stays on screen meanwhile.
+static void raop_cb_video_pause(void* /*cls*/) {
+    g_message("AirPlayHandler: mirror paused by the sender");
+}
+
+static void raop_cb_video_resume(void* /*cls*/) {
+    g_message("AirPlayHandler: mirror resumed by the sender");
+}
+
 static void raop_cb_conn_feedback(void* /*cls*/) {
     // Called on each client heartbeat "feedback" message. No-op for AirShow.
 }
@@ -174,18 +185,15 @@ void AirPlayHandler::setArbiter(SessionArbiter* arbiter) {
     }, /*replacesItself=*/true);
 }
 
-// ── start() ──────────────────────────────────────────────────────────────────
+// ── makeCallbacks() ──────────────────────────────────────────────────────────
 
-bool AirPlayHandler::start() {
-    if (m_running) {
-        return true;
-    }
-
-    // 1. Wire all RAOP callbacks using file-scope trampoline functions
+raop_callbacks_t AirPlayHandler::makeCallbacks() {
     raop_callbacks_t callbacks{};
     callbacks.cls                   = this;
     callbacks.video_process         = raop_cb_video_process;
     callbacks.audio_process         = raop_cb_audio_process;
+    callbacks.video_pause           = raop_cb_video_pause;
+    callbacks.video_resume          = raop_cb_video_resume;
     callbacks.conn_init             = raop_cb_conn_init;
     callbacks.conn_destroy          = raop_cb_conn_destroy;
     callbacks.conn_teardown         = raop_cb_conn_teardown;
@@ -209,6 +217,18 @@ bool AirPlayHandler::start() {
         callbacks.register_client = raop_cb_register_client;
         callbacks.check_register  = raop_cb_check_register;
     }
+    return callbacks;
+}
+
+// ── start() ──────────────────────────────────────────────────────────────────
+
+bool AirPlayHandler::start() {
+    if (m_running) {
+        return true;
+    }
+
+    // 1. Wire all RAOP callbacks using file-scope trampoline functions
+    raop_callbacks_t callbacks = makeCallbacks();
 
     // 2. Initialise RAOP server
     m_raop = raop_init(&callbacks);

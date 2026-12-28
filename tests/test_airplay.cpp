@@ -1,9 +1,18 @@
 #include <gtest/gtest.h>
 #include "protocol/AirPlayHandler.h"
 #include "ui/ConnectionBridge.h"
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
 #include <dnssd.h>
+#include <QScopeGuard>
+#include <QTcpSocket>
+extern "C" {
+#include <raop_rtp_mirror.h>
+}
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -61,6 +70,65 @@ TEST(AirPlayHandlerTest, SetMediaPipelineStoresPointer) {
     // Passing nullptr as pipeline — just verifying the method doesn't crash
     handler.setMediaPipeline(nullptr);
     EXPECT_FALSE(handler.isRunning());
+}
+
+// Locking a phone sends a codec packet with byte 6 set to 0x56 (or 0x5e) and waking it
+// 0x16 (or 0x1e); UxPlay's mirror thread then calls video_pause / video_resume without
+// a null check. Runs the handler's real callbacks on a real mirror thread.
+std::atomic<int> g_pauses{0}, g_resumes{0};
+void (*g_pause)(void*)  = nullptr;
+void (*g_resume)(void*) = nullptr;
+
+TEST(AirPlayHandlerTest, MirrorSurvivesSenderSleepAndWake) {
+#ifdef _WIN32
+    WSADATA wsa;
+    ASSERT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+    auto cleanup = qScopeGuard([] { WSACleanup(); });
+#endif
+    airshow::ConnectionBridge bridge;
+    airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "");
+    auto cb = handler.makeCallbacks();
+    ASSERT_NE(cb.video_pause, nullptr);
+    ASSERT_NE(cb.video_resume, nullptr);
+    g_pauses = g_resumes = 0;
+    g_pause  = cb.video_pause;
+    g_resume = cb.video_resume;
+    cb.video_pause  = [](void* cls) { g_pause(cls); ++g_pauses; };
+    cb.video_resume = [](void* cls) { g_resume(cls); ++g_resumes; };
+
+    std::unique_ptr<logger_t, decltype(&logger_destroy)> log(logger_init(), logger_destroy);
+    logger_set_callback(log.get(), [](void*, int, const char*) {}, nullptr);
+    timing_protocol_t proto = NTP;
+    const char* host = "127.0.0.1";
+    std::unique_ptr<raop_ntp_t, decltype(&raop_ntp_destroy)> ntp(
+        raop_ntp_init(log.get(), &cb, host, 4, 7010, &proto), raop_ntp_destroy);
+    const unsigned char key[16] = {};
+    std::unique_ptr<raop_rtp_mirror_t, decltype(&raop_rtp_mirror_destroy)> mirror(
+        raop_rtp_mirror_init(log.get(), &cb, ntp.get(), host, 4, key), raop_rtp_mirror_destroy);
+    ASSERT_TRUE(ntp && mirror);
+    uint64_t id = 1;
+    raop_rtp_mirror_init_aes(mirror.get(), &id);
+    unsigned short port = 0;
+    raop_rtp_mirror_start(mirror.get(), &port, 0);
+
+    QTcpSocket socket;
+    socket.connectToHost(QString::fromLatin1(host), port);
+    ASSERT_TRUE(socket.waitForConnected(3000));
+    for (int flag : {0x56, 0x16, 0x5e, 0x1e}) {
+        QByteArray packet(128 + 37, 0);
+        packet[0] = 37;            // payload size
+        packet[4] = 1;             // codec packet
+        packet[6] = char(flag);
+        packet[7] = 1;
+        packet[128 + 7]  = 22;     // SPS length
+        packet[128 + 32] = 4;      // PPS length
+        ASSERT_EQ(socket.write(packet), packet.size());
+        ASSERT_TRUE(socket.waitForBytesWritten(3000));
+    }
+    for (int i = 0; i < 300 && g_resumes < 2; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(g_pauses, 2);
+    EXPECT_EQ(g_resumes, 2);
 }
 
 // AirShow's dnssd replacement must work with no Bonjour/Avahi present and
