@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 namespace airshow {
 
@@ -22,6 +23,8 @@ class ConnectionBridge : public QObject {
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
     Q_PROPERTY(QString protocol READ protocol NOTIFY protocolChanged)
+
+    Q_PROPERTY(QString pairingPin READ pairingPin NOTIFY pairingPinChanged)
 
     // --- Approval dialog state (Phase 7 / D-13) --------------------------
     // approvalPending: true while an approval request is waiting for user action
@@ -57,6 +60,14 @@ public:
                       const QString& deviceName = {},
                       const QString& protocol = {});
 
+    // The sender's screen went to sleep: disconnected as far as the screen goes, but
+    // the session is still there. Any setConnected() call ends the suspension.
+    void suspend();
+    bool isSuspended() const { return m_suspended; }
+
+    QString pairingPin() const { return m_pairingPin; }
+    void showPairingPin(const QString& pin, int timeoutMs = 60000);
+
     // --- Approval dialog state accessors ------------------------------------------
     bool    isApprovalPending()  const { return m_approvalPending; }
     QString pendingDeviceName()  const { return m_pendingDeviceName; }
@@ -69,16 +80,18 @@ public:
                              const QString& deviceName,
                              const QString& protocol);
 
-    // Clears all pending approval properties and emits approvalPendingChanged(false).
-    // Called after the user has approved or denied (QML triggers resolveApproval
-    // on SecurityManager, then calls clearApprovalRequest via an invokable or slot).
-    Q_INVOKABLE void clearApprovalRequest();
+    // An older request may expire while a newer prompt is visible.
+    void clearApprovalRequest(const QString& requestId);
 
 signals:
     // Connection state signals
+    void endSessionRequested(const QString& protocol);
     void connectedChanged(bool connected);
+    void suspendedChanged(bool suspended);
     void deviceNameChanged(const QString& deviceName);
     void protocolChanged(const QString& protocol);
+
+    void pairingPinChanged();
 
     // Approval dialog signals
     void approvalPendingChanged(bool approvalPending);
@@ -91,6 +104,12 @@ private:
     bool    m_connected  = false;
     QString m_deviceName;
     QString m_protocol;
+
+    bool m_suspended = false;
+
+    QString m_pairingPin;
+    QTimer m_pairingTimer;
+    void clearPairingPin();
 
     // Approval dialog state
     bool    m_approvalPending   = false;

@@ -30,7 +30,7 @@ it as a single argument.
 | Hook    | Runs when |
 |---------|-----------|
 | `start` | A sender connects (AirPlay, Google Cast, Miracast, DLNA or the AirShow sender app), **or** AirShow shows an approval prompt for a new sender. The prompt must be visible to be answered, so it counts as the start of a session. |
-| `end`   | **5 seconds** after the last sender disconnects and no prompt is waiting. If a sender reconnects within those 5 seconds, the session continues and neither hook runs. This covers AirPlay reconnects and DLNA controllers switching tracks. |
+| `end`   | **5 seconds** after the last sender disconnects and no prompt is waiting. If a sender reconnects within those 5 seconds, the session continues and neither hook runs. This covers AirPlay reconnects and DLNA controllers switching tracks. A phone whose screen sleeps while mirroring over AirPlay is still connected: AirShow shows the idle screen, but `end` doesn't run until it disconnects. |
 | `end`   | When AirShow exits during a session: Ctrl+C, `SIGTERM` (e.g. `systemctl stop`), `SIGHUP`, or closing the window. |
 
 Hooks always alternate, `start` then `end`, and never two of the same kind
@@ -72,7 +72,8 @@ its own name. Quote it in shell (`"$AIRSHOW_DEVICE"`) and never `eval` it.
 
 When AirShow runs as a systemd service with `Type=notify`, it sends
 `READY=1` after its receivers are listening **and** its first frame has been
-presented on screen.
+presented on screen. With `--background` there is no window yet, so it is sent as
+soon as the receivers are listening.
 
 The window that maps last is normally on top, so this matters on a kiosk.
 Start anything that should cover AirShow (e.g. a browser) in a unit ordered
@@ -89,8 +90,11 @@ before starting the browser.
 - On Wayland, AirShow's `app_id` is `airshow`, matching its
   `airshow.desktop` file.
 - The window opens fullscreen; pass `--windowed` for a normal window.
-- AirShow never raises itself or takes focus when a session starts. Your hook
-  decides what becomes visible.
+- AirShow doesn't raise itself or take focus when a session starts. Your hook
+  decides what becomes visible. The exception is `--background`: that window is
+  hidden while idle, and comes forward for a session, a pairing PIN or a prompt.
+- Starting `airshow` again while it is running brings the running window forward
+  and exits (Linux).
 
 With labwc, for example, you could use a window rule to keep AirShow below
 other windows instead of stopping the browser. Check your labwc version's

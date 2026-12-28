@@ -474,6 +474,10 @@ void StreamHandler::onFirstFrame() {
     else m_bridge->setConnected(true, peer, label(m_protocol));
 }
 
+void StreamHandler::endSession() {
+    if (m_running && m_connected) endSession(QStringLiteral("closed at the receiver"));
+}
+
 void StreamHandler::endSession(const QString& why) {
     qInfo("StreamHandler: %s stream ended (%s)", qPrintable(label(m_protocol)), qPrintable(why));
     ++m_generation;  // later events of this session are stale

@@ -27,8 +27,8 @@ Item {
 
     function resolve(approved) {
         if (!connectionBridge.approvalPending) return
+        // SecurityManager::approvalFinished clears the prompt
         securityManager.resolveApproval(connectionBridge.pendingRequestId, approved)
-        connectionBridge.clearApprovalRequest()
     }
 
     Connections {

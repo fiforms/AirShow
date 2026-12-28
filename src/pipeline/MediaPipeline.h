@@ -99,6 +99,7 @@ public:
     // Video frames are delivered as RGBA QImages via the VideoFrameCallback set below.
     // Uses decodebin for audio to handle AAC/ALAC codec negotiation automatically.
     bool initAppsrcPipeline(void* qmlVideoItem);
+    void resetAppsrc();
 
     // Callback invoked from GStreamer's streaming thread when a decoded video frame
     // is ready. The QImage is RGBA format. Must be set before initAppsrcPipeline().
@@ -111,13 +112,6 @@ public:
     // others, and a pipeline built without it, still deliver RGBA QImages.
     using YuvFrameCallback = std::function<void(YuvFramePtr)>;
     void setYuvFrameCallback(YuvFrameCallback cb);
-
-    // Promise that setVideoFrameCallback() will be called once the window is up.
-    // Pipelines built before then (a stream listener starts at launch, the window's
-    // scene graph is ready later) get the real video sink instead of a fakesink
-    // that would throw every frame away. Call at startup in the app, never in tests.
-    void expectVideoOutput();
-
     // Accessors for protocol handlers to push encoded buffers into the pipeline.
     // Valid after initAppsrcPipeline() returns true; null otherwise.
     //
@@ -361,7 +355,6 @@ private:
 
     VideoFrameCallback m_videoFrameCallback;
     YuvFrameCallback   m_yuvFrameCallback;
-    bool               m_videoOutputExpected = false;
     // The callback is set from the GUI thread and read on streaming threads
     mutable std::mutex m_videoCallbackMutex;
     VideoFrameCallback videoFrameCallback() const;

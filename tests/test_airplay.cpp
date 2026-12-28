@@ -1,22 +1,126 @@
 #include <gtest/gtest.h>
 #include "protocol/AirPlayHandler.h"
+#include "protocol/SessionArbiter.h"
 #include "ui/ConnectionBridge.h"
 #ifdef _WIN32
 #include <winsock2.h>
 #endif
 #include <dnssd.h>
+#include <QCoreApplication>
 #include <QScopeGuard>
 #include <QTcpSocket>
-extern "C" {
-#include <raop_rtp_mirror.h>
-}
+#include <QThread>
 #include <atomic>
 #include <chrono>
 #include <memory>
+extern "C" {
+#include <raop_rtp_mirror.h>
+}
 #include <string>
 #include <thread>
 
 namespace {
+
+// Exercise the actual callback table on UxPlay's mirror thread. Locking
+// a phone sends a codec packet with byte 6 set to 0x56 before any teardown.
+TEST(AirPlayHandlerTest, MirrorSleepAndWakeOnSameSocket) {
+    int argc = 1;
+    char name[] = "test_airplay";
+    char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    airshow::ConnectionBridge bridge;
+    airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "");
+    auto cb = handler.makeCallbacks();
+    ASSERT_NE(cb.video_pause, nullptr);
+    ASSERT_NE(cb.video_resume, nullptr);
+#ifdef _WIN32
+    WSADATA wsa;
+    ASSERT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+    auto cleanup = qScopeGuard([] { WSACleanup(); });
+#endif
+    std::unique_ptr<logger_t, decltype(&logger_destroy)> log(logger_init(), logger_destroy);
+    logger_set_callback(log.get(), [](void*, int, const char*) {}, nullptr);
+    timing_protocol_t proto = NTP;
+    const char* host = "127.0.0.1";
+    std::unique_ptr<raop_ntp_t, decltype(&raop_ntp_destroy)> ntp(
+        raop_ntp_init(log.get(), &cb, host, 4, 7010, &proto), raop_ntp_destroy);
+    const unsigned char key[16] = {};
+    std::unique_ptr<raop_rtp_mirror_t, decltype(&raop_rtp_mirror_destroy)> mirror(
+        raop_rtp_mirror_init(log.get(), &cb, ntp.get(), host, 4, key), raop_rtp_mirror_destroy);
+    uint64_t id = 1;
+    raop_rtp_mirror_init_aes(mirror.get(), &id);
+    unsigned short port = 0;
+    raop_rtp_mirror_start(mirror.get(), &port, 0);
+
+    QTcpSocket socket;
+    socket.connectToHost(QString::fromLatin1(host), port);
+    ASSERT_TRUE(socket.waitForConnected(3000));
+    cb.conn_init(cb.cls);
+    app.processEvents();
+    ASSERT_TRUE(bridge.isConnected());
+    for (int flag : {0x56, 0x16, 0x5e, 0x1e}) {
+        QByteArray packet(128 + 37, 0);
+        packet[0] = 37;
+        packet[4] = 1;
+        packet[6] = char(flag);
+        packet[7] = 1;
+        packet[128 + 7] = 22; // SPS length
+        packet[128 + 32] = 4; // PPS length
+        ASSERT_EQ(socket.write(packet), packet.size());
+        ASSERT_TRUE(socket.waitForBytesWritten(3000));
+        const bool awake = (flag & 0x40) == 0;
+        for (int i = 0; i < 300 && bridge.isConnected() != awake; ++i) {
+            QThread::msleep(10);
+            app.processEvents();
+        }
+        ASSERT_EQ(bridge.isConnected(), awake) << flag;
+    }
+    socket.disconnectFromHost();
+    cb.conn_destroy(cb.cls);
+    app.processEvents();
+    EXPECT_FALSE(bridge.isConnected());
+}
+
+// Sleep keeps the session: the arbiter still counts one, a sender that wakes after
+// another protocol took over doesn't take the screen back, and ending works asleep.
+TEST(AirPlayHandlerTest, SleepKeepsTheArbiterSession) {
+    int argc = 1;
+    char name[] = "test_airplay";
+    char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    airshow::ConnectionBridge bridge;
+    airshow::SessionArbiter arbiter(&bridge);
+    airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "");
+    handler.setArbiter(&arbiter);
+    auto cb = handler.makeCallbacks();
+
+    cb.conn_init(cb.cls);
+    for (int i = 0; i < 3; ++i) {
+        cb.video_pause(cb.cls);
+        app.processEvents();
+        EXPECT_FALSE(bridge.isConnected());
+        EXPECT_TRUE(bridge.isSuspended());
+        EXPECT_EQ(arbiter.activeProtocol(), "AirPlay");
+        cb.video_resume(cb.cls);
+        app.processEvents();
+        EXPECT_TRUE(bridge.isConnected());
+    }
+    // Waking did not count as more connections: one close ends the session
+    cb.video_pause(cb.cls);
+    cb.conn_destroy(cb.cls);
+    app.processEvents();
+    EXPECT_FALSE(bridge.isSuspended());
+    EXPECT_TRUE(arbiter.activeProtocol().isEmpty());
+
+    cb.conn_init(cb.cls);
+    cb.video_pause(cb.cls);
+    app.processEvents();
+    ASSERT_TRUE(arbiter.admit("Cast", "10.0.0.2"));
+    arbiter.started("Cast", "Chrome", "10.0.0.2");
+    cb.video_resume(cb.cls);
+    app.processEvents();
+    EXPECT_EQ(bridge.protocol(), "Cast");
+}
 
 // Test that AirPlayHandler can be instantiated without crashing
 TEST(AirPlayHandlerTest, CanInstantiate) {
@@ -191,3 +295,16 @@ TEST(AirPlayPinTest, DnssdAdvertisesPasswordInPinMode) {
 }
 
 } // namespace
+
+TEST(AirPlayHandlerTest, PinRequestReachesUiBeforeSetup) {
+    int argc = 1;
+    char name[] = "test_airplay";
+    char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    airshow::ConnectionBridge bridge;
+    airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "");
+    handler.onDisplayPin("0421");
+    app.processEvents();
+    EXPECT_EQ(bridge.pairingPin(), "0421");
+    EXPECT_FALSE(bridge.isConnected());
+}

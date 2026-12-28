@@ -1,4 +1,5 @@
 #include "discovery/UpnpAdvertiser.h"
+#include "discovery/LanInterface.h"
 #include "protocol/DlnaHandler.h"
 #include "settings/AppSettings.h"
 
@@ -314,17 +315,26 @@ std::string UpnpAdvertiser::chooseInterface() {
     if (!best.empty()) return best;
     for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces())
         if (usableForUpnp(iface)) return iface.name().toStdString();
-#endif
     return {};
+#else
+    return lanInterfaceName().toLocal8Bit().toStdString();
+#endif
 }
 
 bool UpnpAdvertiser::start() {
-    // Initialize libupnp on the LAN interface. Without an explicit one it takes the
-    // first it finds, which on a machine running Docker is docker0, so controllers
-    // are told to fetch the device description from an address they can't reach.
-    const std::string ifname = chooseInterface();
-    if (!ifname.empty()) g_message("UpnpAdvertiser: advertising on %s", ifname.c_str());
-    int ret = UpnpInit2(ifname.empty() ? nullptr : ifname.c_str(), 0);
+    // Name the adapter: left to itself libupnp takes the first one that is up, which
+    // can be docker0 or a VirtualBox / VMware host-only adapter, and then controllers
+    // can't reach us. It serves one adapter only. Port 0 = automatic.
+    const std::string lan = chooseInterface();
+    int ret = lan.empty() ? UPNP_E_INVALID_INTERFACE : UpnpInit2(lan.c_str(), 0);
+    if (ret != UPNP_E_SUCCESS) {
+        if (!lan.empty()) {
+            g_warning("UpnpAdvertiser: cannot use adapter '%s': %s (%d)",
+                      lan.c_str(), UpnpGetErrorMessage(ret), ret);
+            UpnpFinish();
+        }
+        ret = UpnpInit2(nullptr, 0);
+    }
     if (ret != UPNP_E_SUCCESS) {
         g_critical("UpnpAdvertiser: UpnpInit2 failed: %s (%d)",
                    UpnpGetErrorMessage(ret), ret);
@@ -398,7 +408,8 @@ bool UpnpAdvertiser::start() {
     }
 
     m_running = true;
-    g_message("UpnpAdvertiser: DLNA MediaRenderer advertising as '%s'", name.c_str());
+    g_message("UpnpAdvertiser: DLNA MediaRenderer advertising as '%s' on %s",
+              name.c_str(), serverIp);
     return true;
 }
 

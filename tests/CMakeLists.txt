@@ -26,6 +26,7 @@ gtest_discover_tests(test_pipeline
 
 add_executable(test_discovery
   test_discovery.cpp
+  ${CMAKE_SOURCE_DIR}/src/discovery/LanInterface.cpp
   ${CMAKE_SOURCE_DIR}/src/discovery/WifiDirectBeacon.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/platform/WindowsFirewall.cpp
@@ -43,6 +44,7 @@ target_link_libraries(test_discovery PRIVATE
   GTest::gtest_main
   GTest::gmock
   Qt6::Core
+  Qt6::Network
   PkgConfig::GST   # WindowsFirewall.cpp logs through GLib
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -441,15 +443,52 @@ add_executable(test_security_hardening
   test_security_hardening.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/SessionArbiter.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/CastCredentials.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastAuth.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastReceiver.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastSession.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingOffer.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingReceiver.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
+  ${CAST_PROTO_SRCS}
 )
-target_include_directories(test_security_hardening PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(test_security_hardening PRIVATE
+  ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR} ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(test_security_hardening PRIVATE
   GTest::gtest_main
-  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto)
+  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto
+  protobuf::libprotobuf)
+qt_add_resources(test_security_hardening "cast_auth"
+  PREFIX "/cast"
+  BASE ${CMAKE_SOURCE_DIR}/resources/cast
+  FILES ${CMAKE_SOURCE_DIR}/resources/cast/cast-auth.json
+)
 gtest_discover_tests(test_security_hardening TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
+
+# Load the actual receiver window without starting the network or media backends.
+add_executable(test_window
+  test_window.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/VideoFrameSink.cpp
+)
+target_include_directories(test_window PRIVATE ${CMAKE_SOURCE_DIR}/src)
+# Same resource paths as in the app. If Qt finds the app's qmldir in the build
+# tree (it does on Windows), that file sends it to these paths.
+qt_add_resources(test_window "window_qml"
+  PREFIX "/qt/qml/AirShow"
+  BASE ${CMAKE_SOURCE_DIR}
+  FILES
+    ${CMAKE_SOURCE_DIR}/qml/main.qml
+    ${CMAKE_SOURCE_DIR}/qml/HudOverlay.qml
+    ${CMAKE_SOURCE_DIR}/qml/IdleScreen.qml
+    ${CMAKE_SOURCE_DIR}/qml/ApprovalDialog.qml
+)
+target_link_libraries(test_window PRIVATE GTest::gtest Qt6::Quick)
+add_test(NAME Window.Manual COMMAND test_window --windowed)
+add_test(NAME Window.Background COMMAND test_window --background)
+# QT_FORCE_STDERR_LOGGING: on Windows, QML load errors otherwise go to the debugger.
+set_tests_properties(Window.Manual Window.Background PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

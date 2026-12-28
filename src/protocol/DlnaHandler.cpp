@@ -97,36 +97,33 @@ void DlnaHandler::stop() {
     // Stop URI pipeline if a DLNA session is active
     // Run it now when already on our own thread: a queued call would never run
     // if the event loop has ended (shutdown), leaving the pipeline playing.
-    auto teardown = [this]() {
-        m_progressTimer->stop();
-        m_positionNs = -1;
-        m_durationNs = -1;
-        if (m_pipeline) {
-            bool wasPlaying = false;
-            {
-                std::lock_guard<std::mutex> lock(m_stateMutex);
-                wasPlaying = (m_transportState != TransportState::STOPPED);
-                m_transportState = TransportState::STOPPED;
-                m_currentUri.clear();
-                m_currentMetadata.clear();
-            }
-            if (wasPlaying) {
-                m_pipeline->stopUri();
-            }
-        }
-        // Clear connection bridge state
-        screenReleased();
-    };
     if (QThread::currentThread() == thread())
-        teardown();
+        endSession();
     else
-        QMetaObject::invokeMethod(this, teardown, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, &DlnaHandler::endSession, Qt::QueuedConnection);
 
     {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
         m_approvedIps.clear();
     }
     m_running = false;
+}
+
+void DlnaHandler::endSession() {
+    m_progressTimer->stop();
+    m_positionNs = -1;
+    m_durationNs = -1;
+    bool wasPlaying;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        wasPlaying = m_transportState != TransportState::STOPPED;
+        m_transportState = TransportState::STOPPED;
+        m_currentUri.clear();
+        m_currentMetadata.clear();
+    }
+    if (wasPlaying && m_pipeline) m_pipeline->stopUri();
+    if (m_arbiter || (m_connectionBridge && m_connectionBridge->protocol() == QStringLiteral("DLNA")))
+        screenReleased();
 }
 
 void DlnaHandler::setMediaPipeline(MediaPipeline* pipeline) {

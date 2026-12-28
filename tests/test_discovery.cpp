@@ -12,6 +12,7 @@
 #include <sstream>
 #include "platform/WindowsFirewall.h"
 #include "discovery/WifiDirectBeacon.h"
+#include "discovery/LanInterface.h"
 
 class DiscoveryTest : public ::testing::Test {};
 
@@ -129,4 +130,42 @@ TEST(WifiDirectBeaconTest, ParseWfdRtspPort) {
     EXPECT_EQ(WifiDirectBeacon::parseWfdRtspPort(QByteArray::fromHex("010006000000000000")), 0);
     EXPECT_EQ(WifiDirectBeacon::parseWfdRtspPort(QByteArray::fromHex("000006" "00101c44")), 0);
     EXPECT_EQ(WifiDirectBeacon::parseWfdRtspPort(QByteArray::fromHex("000004" "00101c44")), 0);
+}
+
+// SSDP must go out on the LAN adapter, not on whichever the OS lists first.
+static airshow::LanCandidate adapter(const char* name, const char* ip,
+                                     const char* mac = "A4:B1:C1:00:00:01",
+                                     QNetworkInterface::InterfaceType type =
+                                         QNetworkInterface::Ethernet) {
+    return {QString::fromLatin1(name), QString::fromLatin1(mac),
+            QHostAddress(QString::fromLatin1(ip)), type};
+}
+
+TEST(LanInterfaceTest, PrefersDefaultRouteOverAdapterListedFirst) {
+    const QList<airshow::LanCandidate> list{
+        adapter("Ethernet 2", "192.168.56.1", "0A:00:27:00:00:04"),
+        adapter("Wi-Fi", "10.20.30.119", "A4:B1:C1:00:00:02", QNetworkInterface::Wifi)};
+    EXPECT_EQ(airshow::chooseLanInterface(list, QHostAddress("10.20.30.119")), "Wi-Fi");
+}
+
+TEST(LanInterfaceTest, SkipsVirtualAdaptersWhenTheRouteIsAVpn) {
+    const QList<airshow::LanCandidate> list{
+        adapter("Ethernet 2", "192.168.56.1", "0A:00:27:00:00:04"),
+        adapter("VMware Network Adapter VMnet8", "192.168.80.1", "00:50:56:C0:00:08"),
+        adapter("Tailscale", "100.103.50.84", "", QNetworkInterface::Unknown),
+        adapter("Ethernet", "192.168.1.20")};
+    EXPECT_EQ(airshow::chooseLanInterface(list, QHostAddress("100.103.50.84")), "Ethernet");
+}
+
+TEST(LanInterfaceTest, UsesDefaultRouteOnAVirtualSwitch) {
+    const QList<airshow::LanCandidate> list{
+        adapter("vEthernet (External)", "192.168.1.30", "00:15:5D:00:00:01")};
+    EXPECT_EQ(airshow::chooseLanInterface(list, QHostAddress("192.168.1.30")),
+              "vEthernet (External)");
+}
+
+TEST(LanInterfaceTest, EmptyWhenNothingFacesALan) {
+    const QList<airshow::LanCandidate> list{
+        adapter("Ethernet 2", "192.168.56.1", "0A:00:27:00:00:04")};
+    EXPECT_TRUE(airshow::chooseLanInterface(list, QHostAddress()).isEmpty());
 }

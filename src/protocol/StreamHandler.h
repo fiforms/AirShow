@@ -111,7 +111,12 @@ public:
     // disabled in the settings; isRunning() tells them apart.
     bool        start() override;
     void        stop() override;
+    // Drops the current stream, then waits for a sender (or calls it) again
+    void        endSession() override;
     std::string name() const override { return "stream"; }
+    bool        shows(const std::string& protocol) const override {
+        return protocol == "srt" || protocol == "rist";   // label(), lowercase
+    }
     bool        isRunning() const override { return m_running; }
     void        setMediaPipeline(MediaPipeline* pipeline) override { m_pipeline = pipeline; }
     // Session arbitration (one screen). Optional; call before start().

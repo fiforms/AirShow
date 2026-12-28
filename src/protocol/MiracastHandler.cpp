@@ -906,6 +906,10 @@ void MiracastHandler::onRtspDisconnected() {
 
 // ── Helper methods ─────────────────────────────────────────────────────────────
 
+void MiracastHandler::endSession() {
+    if (m_state == State::Streaming) teardown();
+}
+
 void MiracastHandler::stopMedia(bool clearHud) {
     m_healthTimer.stop();
     m_negotiationTimer.stop();

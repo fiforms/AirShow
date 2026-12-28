@@ -76,12 +76,31 @@ TEST(SessionHooks, ApprovalPromptCountsAsActive) {
     EXPECT_EQ(started.at(0).at(0).toString(), QStringLiteral("Pixel"));
 
     // Approved: the connection follows the prompt — still one session.
-    bridge.clearApprovalRequest();
+    bridge.clearApprovalRequest(bridge.pendingRequestId());
     bridge.setConnected(true, QStringLiteral("Pixel"), QStringLiteral("Cast"));
     spin(200);
     EXPECT_EQ(started.count(), 1);
     EXPECT_EQ(ended.count(), 0);
 
+    bridge.setConnected(false);
+    EXPECT_TRUE(waitFor([&] { return ended.count() == 1; }));
+}
+
+// A phone whose screen sleeps is still in its session.
+TEST(SessionHooks, SleepingSenderDoesNotEndTheSession) {
+    ConnectionBridge bridge;
+    SessionHooks hooks(&bridge, {}, {}, 50);
+    QSignalSpy started(&hooks, &SessionHooks::sessionStarted);
+    QSignalSpy ended(&hooks, &SessionHooks::sessionEnded);
+    bridge.setConnected(true, QStringLiteral("iPhone"), QStringLiteral("AirPlay"));
+    bridge.suspend();
+    spin(200);
+    EXPECT_FALSE(bridge.isConnected());
+    EXPECT_EQ(ended.count(), 0);
+    bridge.setConnected(true, QStringLiteral("iPhone"), QStringLiteral("AirPlay"));
+    EXPECT_EQ(started.count(), 1);
+    // Leaving while asleep does end it
+    bridge.suspend();
     bridge.setConnected(false);
     EXPECT_TRUE(waitFor([&] { return ended.count() == 1; }));
 }

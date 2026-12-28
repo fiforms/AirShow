@@ -21,6 +21,7 @@ SessionHooks::SessionHooks(ConnectionBridge* bridge,
     connect(&m_endTimer, &QTimer::timeout, this, &SessionHooks::finishSession);
 
     connect(m_bridge, &ConnectionBridge::connectedChanged, this, &SessionHooks::update);
+    connect(m_bridge, &ConnectionBridge::suspendedChanged, this, &SessionHooks::update);
     connect(m_bridge, &ConnectionBridge::approvalPendingChanged, this, &SessionHooks::update);
     update();
 }
@@ -32,14 +33,19 @@ SessionHooks::~SessionHooks() {
     }
 }
 
+bool SessionHooks::sessionPresent() const {
+    // Suspended: the phone's screen sleeps, the session goes on when it wakes
+    return m_bridge->isConnected() || m_bridge->isSuspended() || m_bridge->isApprovalPending();
+}
+
 void SessionHooks::update() {
-    const bool active = m_bridge->isConnected() || m_bridge->isApprovalPending();
+    const bool active = sessionPresent();
     if (active) {
         m_endTimer.stop();  // a reconnect within the grace period continues the session
         if (m_bridge->isConnected()) {
             m_deviceName = m_bridge->deviceName();
             m_protocol   = m_bridge->protocol();
-        } else if (!m_active) {
+        } else if (!m_active && m_bridge->isApprovalPending()) {
             m_deviceName = m_bridge->pendingDeviceName();
             m_protocol   = m_bridge->pendingProtocol();
         }
@@ -54,7 +60,7 @@ void SessionHooks::update() {
 }
 
 void SessionHooks::finishSession() {
-    if (!m_active || m_bridge->isConnected() || m_bridge->isApprovalPending()) return;
+    if (!m_active || sessionPresent()) return;
     m_active = false;
     emit sessionEnded(m_deviceName, m_protocol);
     run(m_endCommand, "end");

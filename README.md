@@ -55,12 +55,36 @@ Prebuilt builds are on the [Releases](https://github.com/zitlem/AirShow/releases
 
 | Platform | Download | Run |
 |----------|----------|-----|
-| Windows 10/11 (x64) | `AirShow-windows-x64.zip` | Unzip anywhere, run `AirShow\airshow.exe` |
-| macOS 13+ (Apple Silicon) | `AirShow-macos-arm64.dmg` | Open the .dmg and run AirShow (or drag it anywhere). It isn't notarized: the first time, right-click → **Open**. |
+| Windows 10/11 (x64) | `AirShow-windows-x64.exe` | Double-click it |
+| Windows 10/11 (x64), as a folder | `AirShow-windows-x64.zip` | Unzip anywhere, run `AirShow\airshow.exe` |
+| macOS 15+ (Apple Silicon) | `AirShow-macos-arm64.dmg` | Open the .dmg and run AirShow (or drag it anywhere). It isn't notarized: the first time, right-click → **Open**. |
 | Linux (x86_64, glibc 2.35+) | `AirShow-linux-x86_64.AppImage` | `chmod +x AirShow-*.AppImage && ./AirShow-*.AppImage` |
 | Debian 13 / Raspberry Pi OS (arm64, amd64) | `airshow_<version>_arm64.deb` / `_amd64.deb` | `sudo apt install ./airshow_*.deb`, then run `airshow` (installed, not in place) |
 
-Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service where there is one (macOS, Avahi on Linux, Bonjour on Windows if installed) and otherwise answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
+The Windows `.exe` unpacks itself to `%LOCALAPPDATA%\AirShow\app` the first time, which takes a little longer, and reuses that copy afterwards. To update, download the new `.exe`; your settings are kept and the old copy is removed. To see the output of command-line options such as `--list-remembered`, use the `.zip`.
+
+On a minimal Linux install the AppImage may also need `libOpenGL.so.0` (`sudo apt install libopengl0` on Ubuntu and Debian).
+
+Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service on macOS and Linux (Avahi) where there is one, and otherwise, including on Windows, answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
+
+### Receiver window
+
+A manual launch opens the idle screen in full screen (or in a normal window
+with `--windowed`). After a session the idle screen stays visible with the
+receiver name and any configured PIN.
+
+For login startup use `airshow --background`. The window starts hidden and
+comes forward for a connection, an AirPlay pairing PIN or an approval prompt.
+If pairing does not lead to a session, the PIN display times out after one
+minute. Unanswered approval prompts expire after 15 seconds for AirPlay and
+DLNA, or 60 seconds for Cast. The window hides again when there is no active
+session, pairing prompt or approval request.
+
+In background mode, closing the window ends the current session, including
+audio playback, and hides the window. AirShow stays ready for the next sender.
+Stop the process to quit (for example with SIGTERM on Linux). On Linux,
+launching AirShow again from the desktop brings forward the running receiver.
+A second `--background` launch leaves it hidden.
 
 ### Configuration
 
@@ -275,7 +299,7 @@ cmake --build build
 packaging/windows/package.sh build dist/AirShow   # optional: self-contained folder
 ```
 
-Neither the Bonjour SDK nor Bonjour itself is needed: without Bonjour, AirShow's built-in mDNS responder handles discovery.
+Neither the Bonjour SDK nor Bonjour itself is needed: AirShow's built-in mDNS responder handles discovery.
 
 ## Manual Build
 
@@ -334,7 +358,7 @@ qml/
 | DLNA | libupnp (pupnp) |
 | Google Cast | protobuf + OpenSSL (TLS, AES-CTR) + Cast Streaming over UDP |
 | Miracast | MS-MICE (TCP/RTSP), Wi-Fi Direct (WFD RTSP) via wpa_supplicant / NetworkManager D-Bus |
-| Discovery | Avahi (Linux), Bonjour (macOS, Windows if installed), built-in mDNS responder otherwise |
+| Discovery | Avahi (Linux), Bonjour (macOS), built-in mDNS responder (Windows, or wherever there is no system one) |
 | Build | CMake + Ninja |
 | Crypto | OpenSSL 3.x / 4.x |
 

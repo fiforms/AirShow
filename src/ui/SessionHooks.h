@@ -39,6 +39,7 @@ signals:
     void sessionEnded(const QString& deviceName, const QString& protocol);
 
 private:
+    bool sessionPresent() const;
     void update();
     void finishSession();
     void run(const QString& command, const char* phase);

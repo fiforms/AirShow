@@ -24,11 +24,8 @@ struct ApprovalRequest {
     QString    protocol;
     QString    deviceIdentifier;
     QSemaphore semaphore{0};    // Starts locked; released by resolveApproval()
-    bool       approved{false};
-    // 0 = waiting, 1 = answered by resolveApproval(), 2 = the waiting thread gave
-    // up (timeout or shutdown). Whoever moves it off 0 first wins: a late answer
-    // to an abandoned request must not add the device to the trusted list.
-    std::atomic<int> state{0};
+    enum class Decision { Pending, Approved, Denied };
+    std::atomic<Decision> decision{Decision::Pending};
     bool       remember{true};  // add to the trusted list on approval
 };
 
@@ -45,9 +42,8 @@ struct ApprovalRequest {
 //   - requestApproval signal  — emitted on Qt thread via QueuedConnection dispatch
 //
 // The QHash members (m_pendingRequests, m_asyncCallbacks) are ONLY accessed
-// from the Qt thread. The protocol thread holds a shared_ptr to an
-// ApprovalRequest and reads req->approved only after tryAcquire() provides the
-// memory barrier. This is safe by design (RESEARCH.md Pattern 1 thread safety note).
+// from the Qt thread. Timeout and user response compete for the same atomic
+// decision so a late click cannot remember an expired request.
 // ---------------------------------------------------------------------------
 class SecurityManager : public QObject {
     Q_OBJECT
@@ -111,10 +107,15 @@ public:
     // by requestId and emits requestApproval. resolveApproval() invokes the
     // callback on the Qt thread, and if approved adds deviceIdentifier (when
     // not empty) to the trusted list, like the sync variant.
-    void checkConnectionAsync(const QString& deviceName,
-                              const QString& protocol,
-                              const QString& deviceIdentifier,
-                              std::function<void(bool)> callback);
+    // Returns the pending ID, or an empty string for an immediate decision.
+    QString checkConnectionAsync(const QString& deviceName,
+                                 const QString& protocol,
+                                 const QString& deviceIdentifier,
+                                 std::function<void(bool)> callback,
+                                 int timeoutMs = 0);
+
+    // The requesting session ended. Discard its callback without answering it.
+    void cancelApproval(const QString& requestId);
 
     // --- Network restriction (SEC-03) -------------------------------------
     //
@@ -151,6 +152,8 @@ public:
     Q_INVOKABLE void resolveApproval(const QString& requestId, bool approved);
 
 signals:
+    void approvalFinished(const QString& requestId);
+
     // Emitted on the Qt thread via QueuedConnection when a new connection needs
     // user approval. QML connects this signal to show the approval dialog.
     void requestApproval(const QString& requestId,

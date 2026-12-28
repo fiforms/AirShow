@@ -68,6 +68,12 @@ public:
     // The session is over. Ignored if another session has taken over meanwhile.
     void ended(const QString& protocol);
 
+    // The sender's screen sleeps / wakes (AirPlay): the picture goes and comes back,
+    // the session stays. Ignored unless `protocol` has the session, so a sender that
+    // wakes after being replaced doesn't take the screen back. Main thread.
+    void paused(const QString& protocol);
+    void resumed(const QString& protocol);
+
     // Whose session is on screen ("" = none)
     QString activeProtocol() const { return m_active.protocol; }
     QString activeDeviceId() const { return m_active.deviceId; }

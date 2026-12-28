@@ -99,6 +99,15 @@ void SessionArbiter::started(const QString& protocol, const QString& deviceName,
     if (m_bridge) m_bridge->setConnected(true, deviceName, protocol);
 }
 
+void SessionArbiter::paused(const QString& protocol) {
+    if (m_active.protocol == protocol && m_bridge) m_bridge->suspend();
+}
+
+void SessionArbiter::resumed(const QString& protocol) {
+    if (m_active.protocol == protocol && m_bridge && m_bridge->isSuspended())
+        m_bridge->setConnected(true, m_active.deviceName, protocol);
+}
+
 void SessionArbiter::ended(const QString& protocol) {
     if (m_active.protocol != protocol) return;   // replaced meanwhile
     m_active = {};

@@ -1,6 +1,7 @@
 #include "protocol/CastHandler.h"
 #include "protocol/CastCredentials.h"
 #include "cast/CastReceiver.h"
+#include "cast/CastSession.h"
 #include "pipeline/MediaPipeline.h"
 #include "security/SecurityManager.h"
 #include "ui/ConnectionBridge.h"
@@ -36,6 +37,10 @@ bool CastHandler::start() {
     }
     qDebug("CastHandler: listening on port 8009 (TLS)");
     return true;
+}
+
+void CastHandler::endSession() {
+    if (m_receiver) m_receiver->endSession();
 }
 
 void CastHandler::stop() {
@@ -77,6 +82,11 @@ bool CastHandler::allowConnectionWhileActive() {
 
 void CastHandler::requestApproval(const QString& senderName, const QHostAddress& peer,
                                   std::function<void(bool)> done) {
+    requestSessionApproval(nullptr, senderName, peer, std::move(done));
+}
+
+void CastHandler::requestSessionApproval(cast::CastSession* session, const QString& senderName,
+                                         const QHostAddress& peer, std::function<void(bool)> done) {
     // Once approved, the arbiter replaces the session on screen or refuses this one
     auto admitted = [this, peer, done = std::move(done)](bool approved) {
         if (approved && m_arbiter) {
@@ -89,8 +99,14 @@ void CastHandler::requestApproval(const QString& senderName, const QHostAddress&
         admitted(true);
         return;
     }
-    m_securityManager->checkConnectionAsync(senderName, QStringLiteral("Cast"),
-                                            peer.toString(), std::move(admitted));
+    // Bound the UI wait even with a receiver that has no transport timeout.
+    // If the session gives up first, retire only its own prompt.
+    const auto id = m_securityManager->checkConnectionAsync(
+        senderName, QStringLiteral("Cast"), peer.toString(), std::move(admitted), 60000);
+    if (!session || id.isEmpty()) return;
+    auto cancel = [security = m_securityManager, id] { security->cancelApproval(id); };
+    connect(session, &cast::CastSession::finished, m_securityManager, cancel);
+    connect(session, &QObject::destroyed, m_securityManager, cancel);
 }
 
 // ── Session state → HUD ───────────────────────────────────────────────────────

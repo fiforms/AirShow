@@ -40,6 +40,7 @@ public:
     // ProtocolHandler interface
     bool start() override;
     void stop() override;
+    void endSession() override;
     std::string name() const override { return "airplay"; }
     bool isRunning() const override { return m_running; }
     void setMediaPipeline(MediaPipeline* pipeline) override;
@@ -56,6 +57,8 @@ public:
     // Public so the file-scope trampoline functions can call them without friend declarations.
     // These are NOT part of the ProtocolHandler interface — do not call from application code.
     raop_callbacks_s makeCallbacks();
+    void onVideoPaused();
+    void onVideoResumed();
     void onVideoFrame(void* data);
     void onAudioFrame(void* data);
     void onConnectionInit();

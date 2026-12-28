@@ -776,12 +776,6 @@ MediaPipeline::YuvFrameCallback MediaPipeline::yuvFrameCallback() const
     return m_yuvFrameCallback;
 }
 
-void MediaPipeline::expectVideoOutput()
-{
-    std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
-    m_videoOutputExpected = true;
-}
-
 MediaPipeline::VideoFrameCallback MediaPipeline::videoFrameCallback() const
 {
     std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
@@ -907,9 +901,8 @@ GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool
     bool haveOutput;
     {
         std::lock_guard<std::mutex> lock(m_videoCallbackMutex);
-        haveOutput = m_videoFrameCallback || m_videoOutputExpected;
-        // The window (and its callbacks) may come up after this pipeline is built.
-        acceptYuv = acceptYuv && (m_yuvFrameCallback || m_videoOutputExpected);
+        haveOutput = m_videoFrameCallback != nullptr;
+        acceptYuv = acceptYuv && m_yuvFrameCallback;
     }
     if (!haveOutput) {
         // Headless (tests): same timing behaviour as the appsink below
@@ -960,6 +953,14 @@ GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime, bool
         gst_object_unref(pad);
     }
     return sink;
+}
+
+// Drop buffered video and audio without replacing the shared appsrc objects.
+void MediaPipeline::resetAppsrc() {
+    if (!m_pipeline || !m_videoAppsrc) return;
+    gst_element_set_state(m_pipeline, GST_STATE_READY);
+    if (gst_element_set_state(m_pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+        g_warning("MediaPipeline: could not restart appsrc after disconnect");
 }
 
 bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {

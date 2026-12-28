@@ -12,6 +12,7 @@
 #include <plist/plist.h>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <map>
 #include <set>
@@ -29,6 +30,7 @@ constexpr const char* kDeviceId = "AA:BB:CC:DD:EE:FF";
 constexpr const char* kPin = "1234";
 
 struct Server {
+    std::atomic<int> sessionEvents{0};
     std::set<std::string> registered;   // base64 keys check_register accepts
     raop_t* raop = nullptr;
     unsigned short port = 0;
@@ -39,8 +41,8 @@ struct Server {
         cb.cls = this;
         cb.audio_process = [](void*, raop_ntp_t*, audio_decode_struct*) {};
         cb.video_process = [](void*, raop_ntp_t*, video_decode_struct*) {};
-        cb.conn_init = [](void*) {};
-        cb.conn_destroy = [](void*) {};
+        cb.conn_init = [](void* cls) { ++static_cast<Server*>(cls)->sessionEvents; };
+        cb.conn_destroy = cb.conn_init;
         cb.conn_feedback = [](void*) {};
         cb.conn_reset = [](void*, int) {};
         cb.video_reset = [](void*, reset_type_t) {};
@@ -76,10 +78,12 @@ struct Client {
     }
 
     Reply request(const std::string& method, const std::string& url, const std::string& body,
-                  const char* type = "application/octet-stream") {
+                  const char* type = "application/octet-stream",
+                  const std::string& extraHeaders = {}) {
         const std::string head = method + " " + url + " RTSP/1.0\r\nCSeq: " +
             std::to_string(++cseq) + "\r\nContent-Type: " + type +
-            "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n";
+            "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n" +
+            extraHeaders + "\r\n";
         sock.write(head.data(), static_cast<qint64>(head.size()));
         sock.write(body.data(), static_cast<qint64>(body.size()));
 
@@ -295,6 +299,16 @@ int setupStatus(Client& c) {
                      "application/x-apple-binary-plist").status;
 }
 
+TEST(AirPlayPairingTest, ProbeDoesNotStartOrEndASession) {
+    Server server(false);
+    {
+        Client c(server);
+        ASSERT_EQ(c.request("OPTIONS", "*", "").status, 200);
+    }
+    raop_stop_httpd(server.raop);
+    EXPECT_EQ(server.sessionEvents, 0);
+}
+
 TEST(AirPlayPairingTest, PinPairingThenVerifyThenSetup) {
     Server server(true);
     Client c(server);
@@ -368,6 +382,25 @@ TEST(AirPlayHardeningTest, SetupWithoutUserAgentDoesNotCrash) {
     c.request("SETUP", "rtsp://127.0.0.1/1", setupBody(std::string(16, 'i'), std::string(72, 'k'), true, true),
               "application/x-apple-binary-plist");
     EXPECT_NE(setupStatus(c), 0);
+}
+
+// Session starts and ends must pair up: a sender that repeats SETUP on the same
+// connection is still one session (patches/uxplay-session-once.patch).
+TEST(AirPlayHardeningTest, RepeatedSetupIsOneSession) {
+    Server server(true);
+    {
+        Client c(server);
+        pairAndVerify(c);
+        const std::string body =
+            setupBody(std::string(16, 'i'), std::string(72, 'k'), true, true);
+        for (int i = 0; i < 2; ++i) {
+            c.request("SETUP", "rtsp://127.0.0.1/1", body, "application/x-apple-binary-plist",
+                      "User-Agent: AirPlay/1\r\n");
+            EXPECT_EQ(server.sessionEvents, 1);
+        }
+    }
+    raop_stop_httpd(server.raop);
+    EXPECT_EQ(server.sessionEvents, 2);   // one start, one end
 }
 
 // A session ID the connection never stored, or a changed one, used to hit

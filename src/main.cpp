@@ -5,6 +5,11 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#ifdef Q_OS_LINUX
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#endif
 #include <QNetworkInterface>
 #include <QTimer>
 #include <QTextStream>
@@ -334,6 +339,8 @@ static int runAirShow(int argc, char* argv[]) {
                        "on many remotes) or Qt key names (Escape, F11), separated by commas."),
         QStringLiteral("keys"));
     parser.addOption(quitKeysOption);
+    parser.addOption({QStringLiteral("background"),
+                      QStringLiteral("Start hidden and keep receiving when the window is closed.")});
     const QCommandLineOption approvalOption(
         QStringList{QStringLiteral("approval")},
         QStringLiteral("How to handle devices that aren't remembered, for this run: 'prompt' "
@@ -383,6 +390,8 @@ static int runAirShow(int argc, char* argv[]) {
     parser.addOption({QStringLiteral("windowed"),
                       QStringLiteral("Run in a normal window instead of full screen.")});
     parser.process(app);
+    if (parser.isSet(QStringLiteral("background")))
+        app.setQuitOnLastWindowClosed(false);
 
     std::optional<airshow::SecurityManager::ApprovalMode> approvalMode;
     if (parser.isSet(approvalOption)) {
@@ -406,6 +415,35 @@ static int runAirShow(int argc, char* argv[]) {
         app.installEventFilter(new airshow::QuitKeys(keys, &app));
         qInfo("Quit keys: %s", qPrintable(parser.value(quitKeysOption)));
     }
+
+#ifdef Q_OS_LINUX
+    // A login launch and a desktop launch share the same ports. Hold the
+    // lock for the receiver lifetime so only its owner removes stale sockets.
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString endpoint = runtime + QStringLiteral("/airshow-activate");
+    QLockFile receiverLock(endpoint + QStringLiteral(".lock"));
+    receiverLock.setStaleLockTime(0);
+    QLocalServer activation;
+    if (!runtime.isEmpty()) {
+        if (!receiverLock.tryLock()) {
+            if (receiverLock.error() != QLockFile::LockFailedError) {
+                qCritical("Cannot lock the AirShow runtime directory");
+                return 1;
+            }
+            if (parser.isSet(QStringLiteral("background"))) return 0;
+            QLocalSocket client;
+            client.connectToServer(endpoint);
+            if (client.waitForConnected(1000)) return 0;
+            qWarning("Cannot activate the running AirShow receiver");
+            return 1;
+        }
+        QLocalServer::removeServer(endpoint);
+        if (!activation.listen(endpoint)) {
+            qCritical("Cannot listen for AirShow activation requests");
+            return 1;
+        }
+    }
+#endif
 
 #ifndef _WIN32
     quitOnSignals(app);
@@ -554,26 +592,27 @@ static int runAirShow(int argc, char* argv[]) {
 
     airshow::MediaPipeline pipeline;
     airshow::ReceiverWindow window(pipeline, settings);
-    // ReceiverWindow sets the video callback after the scene graph is up, later than
-    // a stream listener builds its pipeline
-    pipeline.expectVideoOutput();
-
-    // Pre-register the QML video item slot.
-    // ReceiverWindow::load() calls pipeline.setQmlVideoItem(videoItem) again with
-    // the real QML VideoOutput pointer after sceneGraphInitialized fires.
-    // This pre-call establishes that setQmlVideoItem is part of startup wiring.
-    pipeline.setQmlVideoItem(nullptr);  // will be overridden by ReceiverWindow after QML loads
-
     if (!window.load()) {
         qCritical("Failed to start AirShow");
         return 1;
     }
+
+#ifdef Q_OS_LINUX
+    auto* root = window.engine()->rootObjects().first();
+    QObject::connect(&activation, &QLocalServer::newConnection, root, [&activation, root] {
+        while (auto* client = activation.nextPendingConnection())
+            client->deleteLater();
+        QMetaObject::invokeMethod(root, "present");
+    });
+#endif
 
     // Phase 7: Wire SecurityManager to ConnectionBridge (approval dialog state) and
     // expose it as a QML context property so QML can call resolveApproval().
     QObject::connect(&securityManager, &airshow::SecurityManager::requestApproval,
                      window.connectionBridge(),
                      &airshow::ConnectionBridge::showApprovalRequest);
+    QObject::connect(&securityManager, &airshow::SecurityManager::approvalFinished,
+                     window.connectionBridge(), &airshow::ConnectionBridge::clearApprovalRequest);
     window.engine()->rootContext()->setContextProperty(
         QStringLiteral("securityManager"), &securityManager);
 
@@ -608,6 +647,10 @@ static int runAirShow(int argc, char* argv[]) {
     airshow::SessionArbiter sessionArbiter(window.connectionBridge(), whenBusy);
     // Protocol manager owns all protocol handlers
     airshow::ProtocolManager protocolManager(&pipeline);
+    QObject::connect(window.connectionBridge(), &airshow::ConnectionBridge::endSessionRequested,
+                     [&protocolManager](const QString& protocol) {
+        protocolManager.endSession(protocol.toLower().toStdString());
+    });
 
     // DLNA handler (Phase 5) — must be created before upnpAdvertiser.start()
     // so the SOAP callback cookie points to a live handler.
@@ -690,9 +733,8 @@ static int runAirShow(int argc, char* argv[]) {
             qInfo("Miracast: offering video up to %s", limit720 ? "720p30" : "1080p60");
         }
         // QML video item pointer: nullptr here — the real pointer is stored in
-        // MediaPipeline::m_qmlVideoItem (set by ReceiverWindow after sceneGraphInitialized).
+        // MediaPipeline::m_qmlVideoItem (set by ReceiverWindow::load).
         // MiracastHandler passes m_qmlVideoItem to initMiracastPipeline() at session time.
-        // Same deferred-pointer pattern as pipeline.setQmlVideoItem(nullptr) above.
         miracastHandler->setQmlVideoItem(nullptr);
         // Android sources join over Wi-Fi Direct; the beacon hands them over
         // once the group is up (WifiDirectBeacon)
@@ -763,8 +805,10 @@ static int runAirShow(int argc, char* argv[]) {
     }
 
 #ifdef __linux__
-    // Ready once the receivers are listening and the first frame is on screen.
-    if (auto* quickWindow = window.engine()->rootObjects().isEmpty() ? nullptr
+    // Ready once the receivers are listening and the first frame is on screen
+    // (--background: there is no frame until someone connects).
+    if (auto* quickWindow = window.engine()->rootObjects().isEmpty() ||
+                parser.isSet(QStringLiteral("background")) ? nullptr
             : qobject_cast<QQuickWindow*>(window.engine()->rootObjects().first())) {
         QObject::connect(quickWindow, &QQuickWindow::frameSwapped, &app,
                          &notifySystemdReady, Qt::SingleShotConnection);

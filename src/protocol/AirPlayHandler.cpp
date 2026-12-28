@@ -117,15 +117,12 @@ static void raop_cb_video_reset(void* /*cls*/, reset_type_t /*reset_type*/) {
     // onConnectionDestroy(); this stub satisfies UxPlay's unconditional call.
 }
 
-// The mirror thread calls these when the sender's screen sleeps (e.g. the phone is
-// locked) and wakes. The stream resumes on the same connection, so keep the session;
-// the last picture stays on screen meanwhile.
-static void raop_cb_video_pause(void* /*cls*/) {
-    g_message("AirPlayHandler: mirror paused by the sender");
+static void raop_cb_video_pause(void* cls) {
+    static_cast<airshow::AirPlayHandler*>(cls)->onVideoPaused();
 }
 
-static void raop_cb_video_resume(void* /*cls*/) {
-    g_message("AirPlayHandler: mirror resumed by the sender");
+static void raop_cb_video_resume(void* cls) {
+    static_cast<airshow::AirPlayHandler*>(cls)->onVideoResumed();
 }
 
 static void raop_cb_conn_feedback(void* /*cls*/) {
@@ -155,10 +152,6 @@ AirPlayHandler::~AirPlayHandler() {
 
 void AirPlayHandler::setMediaPipeline(MediaPipeline* pipeline) {
     m_pipeline = pipeline;
-    // Do NOT call initAppsrcPipeline here — the QML video item is not yet available
-    // (sceneGraphInitialized hasn't fired). ReceiverWindow calls initAppsrcPipeline(videoItem)
-    // after the GL context is ready. The appsrcs are fetched (referenced) per frame in
-    // onVideoFrame/onAudioFrame via m_pipeline->videoAppsrc() / audioAppsrc().
 }
 
 // ── setSecurityManager() ─────────────────────────────────────────────────────
@@ -177,10 +170,7 @@ void AirPlayHandler::setArbiter(SessionArbiter* arbiter) {
         QMetaObject::invokeMethod(arbiter, [this] {
             if (!m_raop || !m_running) return;
             g_message("AirPlayHandler: session replaced — restarting the AirPlay server");
-            raop_stop_httpd(m_raop);
-            unsigned short port = m_port ? m_port : 7000;
-            if (raop_start_httpd(m_raop, &port) < 0)
-                g_warning("AirPlayHandler: could not restart the AirPlay server");
+            endSession();
         }, Qt::QueuedConnection);
     }, /*replacesItself=*/true);
 }
@@ -192,6 +182,8 @@ raop_callbacks_t AirPlayHandler::makeCallbacks() {
     callbacks.cls                   = this;
     callbacks.video_process         = raop_cb_video_process;
     callbacks.audio_process         = raop_cb_audio_process;
+    // UxPlay calls both unconditionally when the sender's screen sleeps / wakes. The
+    // stream resumes on the same connection, so the session stays (see onVideoPaused).
     callbacks.video_pause           = raop_cb_video_pause;
     callbacks.video_resume          = raop_cb_video_resume;
     callbacks.conn_init             = raop_cb_conn_init;
@@ -228,7 +220,7 @@ bool AirPlayHandler::start() {
     }
 
     // 1. Wire all RAOP callbacks using file-scope trampoline functions
-    raop_callbacks_t callbacks = makeCallbacks();
+    auto callbacks = makeCallbacks();
 
     // 2. Initialise RAOP server
     m_raop = raop_init(&callbacks);
@@ -365,8 +357,6 @@ std::pair<std::string, std::string> AirPlayHandler::currentDevice() const {
 
 void AirPlayHandler::onVideoFrame(void* rawData) {
     auto* data       = static_cast<video_decode_struct*>(rawData);
-    // Fetch appsrc lazily — initAppsrcPipeline is called after sceneGraphInitialized,
-    // which happens after setMediaPipeline. Cache it once available.
     // Take a reference per frame (never cache it): the pipeline may be torn down
     // on the main thread at any moment, and a push to a stopped appsrc just fails.
     GstElement* videoAppsrc = m_pipeline ? m_pipeline->refVideoAppsrc() : nullptr;
@@ -404,7 +394,6 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
 
 void AirPlayHandler::onAudioFrame(void* rawData) {
     auto* data        = static_cast<audio_decode_struct*>(rawData);
-    // Fetch appsrc lazily — same deferred-init pattern as onVideoFrame.
     GstElement* audioAppsrc = m_pipeline ? m_pipeline->refAudioAppsrc() : nullptr;
 
     if (!audioAppsrc || !data || data->data_len <= 0) {
@@ -437,13 +426,23 @@ void AirPlayHandler::onConnectionReset() {
         QMetaObject::invokeMethod(m_connectionBridge, [this]() {
             if (!m_raop) return;
             g_warning("AirPlayHandler: mirror connection dropped — ending the session");
-            raop_stop_httpd(m_raop);
-            unsigned short port = m_port;
-            if (raop_start_httpd(m_raop, &port) < 0) {
-                g_warning("AirPlayHandler: could not restart the RAOP server");
-                m_running = false;
-            }
+            endSession();
         }, Qt::QueuedConnection);
+    }
+}
+
+void AirPlayHandler::endSession() {
+    if (!m_raop) return;
+    // Join the senders before flushing queued audio and accepting new frames.
+    raop_stop_httpd(m_raop);
+    // AirShow senders share this pipeline: leave it alone if one has the screen now.
+    const bool otherOnScreen = m_connectionBridge && m_connectionBridge->isConnected() &&
+                               m_connectionBridge->protocol() != QStringLiteral("AirPlay");
+    if (m_pipeline && !otherOnScreen) m_pipeline->resetAppsrc();
+    unsigned short port = m_port ? m_port : 7000;
+    if (raop_start_httpd(m_raop, &port) < 0) {
+        g_warning("AirPlayHandler: could not restart the RAOP server");
+        m_running = false;
     }
 }
 
@@ -531,6 +530,27 @@ void AirPlayHandler::onConnectionInit() {
             else m_connectionBridge->setConnected(true, deviceName, QStringLiteral("AirPlay"));
         }, Qt::QueuedConnection);
     }
+}
+
+// The sender's screen went to sleep: show the idle screen, but keep the session.
+void AirPlayHandler::onVideoPaused() {
+    if (!m_connectionBridge) return;
+    QMetaObject::invokeMethod(m_connectionBridge, [this]() {
+        if (m_arbiter) m_arbiter->paused(QStringLiteral("AirPlay"));
+        else if (m_connectionBridge->protocol() == QStringLiteral("AirPlay"))
+            m_connectionBridge->suspend();
+    }, Qt::QueuedConnection);
+}
+
+// Not onConnectionInit(): that counts connections, and this is the same one.
+void AirPlayHandler::onVideoResumed() {
+    if (!m_connectionBridge) return;
+    const QString name = QString::fromStdString(currentDevice().first);
+    QMetaObject::invokeMethod(m_connectionBridge, [this, name]() {
+        if (m_arbiter) m_arbiter->resumed(QStringLiteral("AirPlay"));
+        else if (m_connectionBridge->isSuspended())
+            m_connectionBridge->setConnected(true, name, QStringLiteral("AirPlay"));
+    }, Qt::QueuedConnection);
 }
 
 void AirPlayHandler::onConnectionDestroy() {
@@ -660,17 +680,11 @@ int AirPlayHandler::raopPinValue(const std::string& pin) {
 
 // ── onDisplayPin() ───────────────────────────────────────────────────────────
 //
-// Invoked by raop_cb_display_pin when UxPlay activates PIN pairing mode.
-// The PIN to display is already stored in AppSettings (via SecurityManager::pin()).
-// IdleScreen.qml shows appSettings.pin automatically when appSettings.pinEnabled is true.
-// This callback is a no-op in AirShow's architecture — the PIN display is driven
-// by QML property bindings, not by runtime UxPlay notifications.
-//
 void AirPlayHandler::onDisplayPin(const std::string& pin) {
-    // Log the PIN for debugging; display is handled by IdleScreen.qml binding to
-    // appSettings.pin and appSettings.pinEnabled (Phase 7 Plan 03 / D-05, D-14).
-    if (!pin.empty()) {
-        g_debug("AirPlayHandler::onDisplayPin — UxPlay PIN pairing code: %s", pin.c_str());
+    if (auto* bridge = m_connectionBridge) {
+        QMetaObject::invokeMethod(bridge, [bridge, code = QString::fromStdString(pin)] {
+            bridge->showPairingPin(code);
+        }, Qt::QueuedConnection);
     }
 }
 
