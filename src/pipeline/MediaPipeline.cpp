@@ -1,6 +1,7 @@
 // gio first: its structs have a member named "signals", which Qt's keyword macro breaks
 #include <gio/gio.h>
 #include "pipeline/MediaPipeline.h"
+#include "protocol/MediaUriPolicy.h"
 #include <atomic>
 #include <cstring>
 #include <gst/gst.h>
@@ -1529,7 +1530,9 @@ GstBusSyncReply MediaPipeline::onUriBusMessage(GstBus*, GstMessage* msg, gpointe
         else                        gst_message_parse_warning(msg, &err, &dbg);
         g_warning("URI pipeline %s from %s: %s (%s)",
                   t == GST_MESSAGE_ERROR ? "error" : "warning",
-                  GST_OBJECT_NAME(msg->src), err ? err->message : "?", dbg ? dbg : "");
+                  GST_OBJECT_NAME(msg->src),
+                  redactUrls(err ? err->message : "?").c_str(),
+                  redactUrls(dbg ? dbg : "").c_str());   // souphttpsrc quotes the URL
         if (err) g_error_free(err);
         g_free(dbg);
     }

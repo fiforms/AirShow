@@ -1,5 +1,6 @@
 #include "protocol/CastHandler.h"
 #include "protocol/CastCredentials.h"
+#include "protocol/MediaUriPolicy.h"
 #include "cast/CastReceiver.h"
 #include "cast/CastSession.h"
 #include "pipeline/MediaPipeline.h"
@@ -190,7 +191,8 @@ bool CastHandler::playUrl(const QString& rawUrl, bool live, double startSeconds,
     });
     m_pipeline->setUri(url.toStdString());
     m_pipeline->playUri();
-    qDebug("CastHandler: URI pipeline started for '%s'%s", qPrintable(url),
+    qDebug("CastHandler: URI pipeline started for '%s'%s",
+           redactUrls(url.toStdString()).c_str(),
            live ? " (live)" : "");
     return true;
 }

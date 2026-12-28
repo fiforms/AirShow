@@ -500,7 +500,8 @@ void CastSession::onMedia(const CastMessage& msg) {
             return;
         }
 
-        qDebug("CastSession: LOAD '%s' (%s)", qPrintable(contentId),
+        qDebug("CastSession: LOAD '%s' (%s)",
+               airshow::redactUrls(contentId.toStdString()).c_str(),
                qPrintable(mediaObj.value(QStringLiteral("contentType")).toString()));
 
         const bool live = mediaObj.value(QStringLiteral("streamType")).toString() ==
@@ -522,7 +523,8 @@ void CastSession::onMedia(const CastMessage& msg) {
         m_playClock.start();
         qDebug("CastSession: LOAD media session %d starts at %.1f s", m_mediaSessionId, m_mediaStart);
         if (!started) {
-            qWarning("CastSession: host could not play '%s'", qPrintable(contentId));
+            qWarning("CastSession: host could not play '%s'",
+                     airshow::redactUrls(contentId.toStdString()).c_str());
             m_playerState = QStringLiteral("IDLE");
             m_idleReason  = QStringLiteral("ERROR");
             QJsonObject failed;

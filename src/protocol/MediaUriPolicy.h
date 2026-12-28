@@ -2,8 +2,10 @@
 // Which sender-supplied media URIs may be handed to uridecodebin (DLNA
 // SetAVTransportURI, Cast LOAD). Only http, https and rtsp, and not to this
 // machine: file:// would display local files, and loopback would let a sender
-// make us fetch from local services. Header-only so any protocol can use it.
+// make us fetch from local services. Also how to log them. Header-only so any
+// protocol can use it.
 
+#include <QRegularExpression>
 #include <QString>
 #include <QUrl>
 #include <string>
@@ -25,6 +27,25 @@ inline bool isAllowedRemoteMediaUri(const std::string& uri) {
         host.startsWith(QLatin1String("::ffff:127.")))
         return false;
     return true;
+}
+
+// Text for the log with the secret parts of any URL in it left out: the query and
+// fragment (Immich, for one, puts a session key there) and user:password@. Works on a
+// URL or on a message that quotes one, as GStreamer's errors do.
+inline std::string redactUrls(const std::string& text) {
+    // The query runs to the next space: it may itself contain commas, quotes or brackets
+    static const QRegularExpression url(
+        QStringLiteral(R"(([A-Za-z][A-Za-z0-9+.-]*://)(?:[^\s/?#]*@)?([^\s?#]*)([?#]\S*)?)"));
+    const QString in = QString::fromStdString(text);
+    QString out;
+    qsizetype pos = 0;
+    for (auto it = url.globalMatch(in); it.hasNext();) {
+        const auto m = it.next();
+        out += in.mid(pos, m.capturedStart() - pos) + m.captured(1) + m.captured(2);
+        if (m.capturedLength(3) > 0) out += QStringLiteral("?...");
+        pos = m.capturedEnd();
+    }
+    return (out + in.mid(pos)).toStdString();
 }
 
 } // namespace airshow

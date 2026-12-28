@@ -598,6 +598,19 @@ TEST(MediaUriPolicy, RefusesLocalFilesAndOtherSchemes) {
     EXPECT_FALSE(airshow::isAllowedRemoteMediaUri(""));
 }
 
+TEST(MediaUriPolicy, SecretsInUrlsAreNotLogged) {
+    using airshow::redactUrls;
+    EXPECT_EQ(redactUrls("https://photos.example.org/api/1/thumbnail?size=full&sessionKey=abc"),
+              "https://photos.example.org/api/1/thumbnail?...");
+    EXPECT_EQ(redactUrls("http://10.0.0.2/a.mp4#t=5"), "http://10.0.0.2/a.mp4?...");
+    EXPECT_EQ(redactUrls("rtsp://user:pa:ss@10.0.0.9/stream"), "rtsp://10.0.0.9/stream");
+    EXPECT_EQ(redactUrls("http://10.0.0.2:8200/1.mp4"), "http://10.0.0.2:8200/1.mp4");
+    // As in GStreamer's errors, including a query with punctuation in it
+    EXPECT_EQ(redactUrls("Not Found (404), URL: http://h/a?k='x',(y), Redirect to: http://u@h/b?z"),
+              "Not Found (404), URL: http://h/a?... Redirect to: http://h/b?...");
+    EXPECT_EQ(redactUrls("no link here? right"), "no link here? right");
+}
+
 TEST(MediaUriPolicy, RefusesLoopback) {
     EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.0.0.1:631/admin"));
     EXPECT_FALSE(airshow::isAllowedRemoteMediaUri("http://127.1.2.3/"));
