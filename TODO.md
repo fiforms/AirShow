@@ -1,5 +1,17 @@
 # TODO
 
+## Browser screen-share sender (proposal)
+
+- Let any device with a browser (Chromebooks, Linux laptops, locked-down machines) share a
+  screen, window or tab from a page on the web interface. Needs HTTPS on port 7401 first.
+  Write-up: [docs/browser-sender.md](docs/browser-sender.md).
+- **Google Cast is rejected by senders that check the device's identity** (2026-12-11,
+  including a Chromebook): they disconnect right after AirShow's correct auth response,
+  probably because the device identity was revoked or nonce checking is enforced. Apps that
+  skip that check work: the Immich Android app shows photos and videos (2026-12-27).
+  Details in the same write-up. Update the README's Cast row and "Google Cast
+  authentication" note once the rejection is confirmed on a second network.
+
 ## I420 / V4L2 hardware decode follow-ups
 
 Raspberry Pi 4B, `AIRSHOW_V4L2_DECODE=1`. SRT/RIST, Miracast (including MS-MICE, which shares
@@ -41,6 +53,24 @@ that branch (Miracast code is untouched).
 
 ## SRT / stream receiver follow-ups
 
+- **Audio plays behind the video on SRT/RIST streams, and is sometimes distorted** (2026-12-29,
+  Pi 4B, 0.2.0+fiforms5, RIST caller from OBS, 1080p30 H.264 + AAC). The same stream on the same
+  Pi is in sync in Slide Announcer's browser player, so the delay is ours (size not measured).
+  - Likely cause: `initStreamPipeline` in
+    [src/pipeline/MediaPipeline.cpp](src/pipeline/MediaPipeline.cpp) syncs neither the audio nor
+    the video sink to the clock, so timestamps are ignored. OBS packs about 170 ms of AAC into
+    each packet and sends it about 90 ms behind the matching video; the audio sink's buffer adds
+    to that.
+  - The distortion (cutting in and out, wrong pitch) was seen in one session, went away after a
+    reboot and hasn't been reproduced. A late audio burst emptying the sink could explain the
+    cut-outs; the pitch is unexplained.
+  - Fix to try: follow the timestamps for both audio and video (audio alone would leave the
+    video early) with a fixed latency of about 200-300 ms, perhaps as a setting. `tsdemux`
+    defaults to 700 ms, so that probably needs lowering.
+  - Test with claps or a flash and beep from OBS over SRT and RIST: at the start, after 10+
+    minutes (drift), and after restarting the sender several times. Correct for the sender's own
+    offset (audio was about 90 ms late in this OBS stream).
+  - Workaround on Slide Announcer: LAN Video Receiver > use the browser player.
 - Windows: **SRT exit hang, root cause unknown** (workaround in place). After a refused or failed SRT
   connection (wrong passphrase, unencrypted sender refused, caller with no server) the process
   never exits. A gdb dump from CI (MSYS2 UCRT64, GStreamer 1.28.9, libsrt 1.5.7) shows only the
